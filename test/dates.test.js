@@ -1,0 +1,76 @@
+const D = require('../src/20-dates.js');
+const T = '2026-11-10'; // Tuesday
+let fail = 0, n = 0;
+function eq(label, got, want) { n++; const g = JSON.stringify(got), w = JSON.stringify(want); if (g !== w) { fail++; console.log('FAIL', label, '\n   got ', g, '\n   want', w); } }
+const p = (s, o) => { const r = D.parse(s, { today: T, ...o }); return r && !r.none ? [r.date, r.time, r.recur ? r.string : ''].filter((x, i) => i === 0 || x).join(' ') : r; };
+// relative
+eq('today', p('today'), '2026-11-10'); eq('tod', p('tod'), '2026-11-10');
+eq('tomorrow', p('tomorrow'), '2026-11-11'); eq('tom', p('tom'), '2026-11-11'); eq('TOMORROW', p('Tomorrow'), '2026-11-11');
+eq('yesterday', p('yesterday'), '2026-11-09');
+eq('day after tomorrow', p('day after tomorrow'), '2026-11-12');
+eq('next week', p('next week'), '2026-11-16'); eq('next month', p('next month'), '2026-12-01'); eq('next year', p('next year'), '2027-01-01');
+eq('this weekend', p('this weekend'), '2026-11-14'); eq('weekend', p('weekend'), '2026-11-14'); eq('next weekend', p('next weekend'), '2026-11-21');
+eq('end of month', p('end of month'), '2026-11-30');
+eq('in 3 days', p('in 3 days'), '2026-11-13'); eq('in a week', p('in a week'), '2026-11-17'); eq('in two weeks', p('in two weeks'), '2026-11-24');
+eq('in 1 month', p('in 1 month'), '2026-12-10'); eq('+5 days', p('+5 days'), '2026-11-15');
+// weekdays
+eq('friday', p('friday'), '2026-11-13'); eq('fri', p('fri'), '2026-11-13'); eq('tuesday (today)', p('tuesday'), '2026-11-17');
+eq('mon', p('mon'), '2026-11-16'); eq('next friday', p('next friday'), '2026-11-20'); eq('next monday', p('next monday'), '2026-11-16');
+eq('on sunday', p('on sunday'), '2026-11-15'); eq('this sat', p('this sat'), '2026-11-14');
+eq('next tuesday doc example', D.parse('next tuesday', { today: '2025-10-20' }).date, '2025-10-28');
+// absolute
+eq('nov 15', p('nov 15'), '2026-11-15'); eq('15 nov', p('15 nov'), '2026-11-15'); eq('November 15th', p('November 15th'), '2026-11-15');
+eq('jan 5', p('jan 5'), '2027-01-05'); eq('5th of january', p('5th of january'), '2027-01-05'); eq('nov 9 (passed)', p('nov 9'), '2027-11-09');
+eq('dec 25 2027', p('dec 25 2027'), '2027-12-25'); eq('Jan 11, 2027', p('Jan 11, 2027'), '2027-01-11');
+eq('11/15', p('11/15'), '2026-11-15'); eq('15/11', p('15/11'), '2026-11-15'); eq('1/3 mdy', p('1/3'), '2027-01-03'); eq('1/3 dmy', p('1/3', { dmy: true }), '2027-03-01');
+eq('11/15/2027', p('11/15/2027'), '2027-11-15'); eq('2027-01-15', p('2027-01-15'), '2027-01-15'); eq('2027/1/5', p('2027/1/5'), '2027-01-05');
+eq('27th', p('27th'), '2026-11-27'); eq('5th', p('5th'), '2026-12-05'); eq('the 15th', p('the 15th'), '2026-11-15');
+// times
+eq('tomorrow at 5pm', p('tomorrow at 5pm'), '2026-11-11 17:00'); eq('tomorrow 5pm', p('tomorrow 5pm'), '2026-11-11 17:00');
+eq('tom 17:30', p('tom 17:30'), '2026-11-11 17:30'); eq('today at 9', p('today at 9'), '2026-11-10 09:00'); eq('today at 3', p('today at 3'), '2026-11-10 15:00');
+eq('5 p.m. tomorrow', p('5 p.m. tomorrow'), '2026-11-11 17:00'); eq('6pm', p('6pm'), '2026-11-10 18:00'); eq('18:00', p('18:00'), '2026-11-10 18:00');
+eq('fri 9:30am', p('fri 9:30am'), '2026-11-13 09:30'); eq('nov 30, 23:59', p('nov 30, 23:59'), '2026-11-30 23:59'); eq('noon tomorrow', p('noon tomorrow'), '2026-11-11 12:00');
+eq('tom evening', p('tom evening'), '2026-11-11 19:00'); eq('tomorrow morning', p('tomorrow morning'), '2026-11-11 09:00'); eq('in the evening', p('in the evening'), '2026-11-10 19:00');
+eq('12am', p('today 12am'), '2026-11-10 00:00'); eq('12pm', p('today 12pm'), '2026-11-10 12:00');
+eq('duration', D.parse('tomorrow 3pm for 45 min', { today: T }).duration, 45); eq('duration h', D.parse('today 3pm for 2h', { today: T }).duration, 120);
+// japanese
+eq('今日', p('今日'), '2026-11-10'); eq('明日', p('明日'), '2026-11-11'); eq('明後日', p('明後日'), '2026-11-12'); eq('来週', p('来週'), '2026-11-16');
+eq('来週金曜', p('来週金曜'), '2026-11-20'); eq('金曜日', p('金曜日'), '2026-11-13'); eq('11月20日', p('11月20日'), '2026-11-20'); eq('2027年1月5日', p('2027年1月5日'), '2027-01-05');
+eq('3日後', p('3日後'), '2026-11-13'); eq('2週間後', p('2週間後'), '2026-11-24'); eq('来月', p('来月'), '2026-12-01'); eq('明日 15時', p('明日 15時'), '2026-11-11 15:00');
+eq('明日の午後3時半', p('明日の午後3時半'), '2026-11-11 15:30'); eq('今週末', p('今週末'), '2026-11-14'); eq('20日', p('20日'), '2026-11-20');
+// recurring
+eq('every day', p('every day'), '2026-11-10 every day'); eq('daily', p('daily'), '2026-11-10 daily'); eq('every weekday', p('every weekday'), '2026-11-10 every weekday');
+eq('every mon', p('every mon'), '2026-11-16 every mon'); eq('every monday, friday', p('every monday, friday'), '2026-11-13 every monday, friday');
+eq('every tue', p('every tue'), '2026-11-10 every tue'); eq('every 3 days', p('every 3 days'), '2026-11-10 every 3 days');
+eq('every week', p('every week'), '2026-11-10 every week'); eq('every 15th', p('every 15th'), '2026-11-15 every 15th'); eq('every last day', p('every last day'), '2026-11-30 every last day');
+eq('every 3rd friday', p('every 3rd friday'), '2026-11-20 every 3rd friday'); eq('every jan 27', p('every jan 27'), '2027-01-27 every jan 27');
+eq('every day at 9am', p('every day at 9am'), '2026-11-10 09:00 every day at 9am'); eq('every morning', p('every morning'), '2026-11-10 09:00 every morning');
+eq('every mon at 20:00', p('every mon at 20:00'), '2026-11-16 20:00 every mon at 20:00'); eq('ev day', p('ev day'), '2026-11-10 ev day');
+eq('every other week', p('every other week'), '2026-11-10 every other week'); eq('every other fri', p('every other fri'), '2026-11-13 every other fri');
+eq('every day starting dec 1', p('every day starting dec 1'), '2026-12-01 every day starting dec 1');
+eq('until', D.parse('every day until nov 12', { today: T }).recur.until, '2026-11-12');
+eq('for 2 weeks', D.parse('every day for 2 weeks', { today: T }).recur.until, '2026-11-24');
+eq('every! 3 days', D.parse('every! 3 days', { today: T }).recur.fromCompletion, true);
+eq('毎日', p('毎日'), '2026-11-10 毎日'); eq('毎年4月10日', p('毎年4月10日'), '2027-04-10 毎年4月10日'); eq('毎週月曜', p('毎週月曜'), '2026-11-16 毎週月曜'); eq('毎月15日', p('毎月15日'), '2026-11-15 毎月15日');
+eq('not a date', p('buy milk'), null); eq('trailing text', p('tomorrow buy milk'), null); eq('no date', D.parse('no date', { today: T }), { none: true });
+// next occurrence
+const nx = (str, due, today) => D.next(D.spec(str, { today: today || T }), due, today || T);
+eq('next every day due today', nx('every day', '2026-11-10'), '2026-11-11'); eq('next every day overdue', nx('every day', '2026-11-07'), '2026-11-11');
+eq('next every day future', nx('every day', '2027-05-18'), '2027-05-19'); eq('next every week', nx('every week', '2026-11-03'), '2026-11-17');
+eq('next every mon', nx('every mon', '2026-11-09'), '2026-11-16'); eq('next weekday fri', nx('every weekday', '2026-11-13', '2026-11-13'), '2026-11-16');
+eq('next 毎年', nx('毎年4月10日', '2027-04-10'), '2028-04-10'); eq('next every month 31', nx('every month', '2027-01-31', '2027-01-31'), '2027-02-28');
+eq('next every 15th', nx('every 15th', '2026-11-15', '2026-11-15'), '2026-12-15'); eq('next every! 3 days', nx('every! 3 days', '2026-11-01'), '2026-11-13');
+eq('next until over', nx('every day until nov 10', '2026-11-10'), null); eq('next last day', nx('every last day', '2026-11-30', '2026-11-30'), '2026-12-31');
+eq('next 3rd fri', nx('every 3rd friday', '2026-11-20', '2026-11-20'), '2026-12-18'); eq('next every other fri', nx('every other fri', '2026-11-13', '2026-11-13'), '2026-11-27');
+// scan
+const sc = s => D.scan(s, { today: T }).map(m => [s.slice(m.start, m.end), m.type, m.value.date, m.value.time].filter(Boolean).join('|'));
+eq('scan end', sc('Buy milk tomorrow'), ['tomorrow|due|2026-11-11']); eq('scan start', sc('tomorrow buy milk'), ['tomorrow|due|2026-11-11']);
+eq('scan time', sc('Call mom tomorrow at 5pm about dinner'), ['tomorrow at 5pm|due|2026-11-11|17:00']);
+eq('scan none', sc('Look at 3 options for the 2nd interview'), []); eq('scan p1', sc('Email Linh p1 @work #Inbox'), []);
+eq('scan title', sc('Book Sat 11/14 oden dinner for 3 after the Noto drive (18:00 or 20:00)'), ['Sat 11/14|due|2026-11-14', '18:00|due|2026-11-10|18:00', '20:00|due|2026-11-10|20:00']);
+eq('scan deadline', sc('Submit ES {nov 30} fri'), ['{nov 30}|deadline|2026-11-30', 'fri|due|2026-11-13']);
+eq('scan recur', sc('Stretch every day at 7am'), ['every day at 7am|due|2026-11-10|07:00']);
+eq('scan jp', sc('明日メールを送る'), ['明日|due|2026-11-11']); eq('scan jp2', sc('レポート提出 11月20日'), ['11月20日|due|2026-11-20']);
+eq('scan inword', sc('Monitor the sunset tomb'), []); eq('scan due paren', sc('TIER IV entry sheet (due Nov 30, 23:59 JST)'), ['Nov 30, 23:59|due|2026-11-30|23:59']);
+eq('scan today caps', sc('Tell your father TODAY: salary'), ['TODAY|due|2026-11-10']);
+console.log(fail ? `${fail} of ${n} FAILED` : `all ${n} passed`); process.exit(fail ? 1 : 0);

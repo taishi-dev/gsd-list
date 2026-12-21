@@ -1,0 +1,13 @@
+{
+  "name": "gsd-list",
+  "private": true,
+  "description": "GSD list: a to-do list with an Eisenhower matrix. Two builds from one source: a Claude page and a standalone installable app.",
+  "scripts": {
+    "build": "python3 tools/build.py",
+    "test": "node test/dates.test.js && node test/ui.test.js && node test/matrix.test.js && python3 test/sql/run.py && node test/web.test.js"
+  },
+  "devDependencies": {
+    "pg": "^8.13.0",
+    "ws": "^8.18.0"
+  }
+}
