@@ -1,12 +1,14 @@
 // Test data: a made-up to-do list, built the same way on every run.
 // Real tasks are never kept in this repository, so the screen tests and the two-device test use this list instead.
 //
-//   buildSeed({ today: 'YYYY-MM-DD', legacy: true })
+//   buildSeed({ today: 'YYYY-MM-DD', ownerOnly: true })
 //     -> { tasks, projects, sections, labels, filters, meta }, each a map of document id -> document
 //
-// today   the day the dates are counted from (the screen tests freeze the clock on 2026-11-10)
-// legacy  also add tasks that were closed before closing recorded "Done" or "Not needed" (no closedAs field).
-//         The database refuses to take such a task from anything but the app, so the two-device test leaves them out.
+// today      the day the dates are counted from (the screen tests freeze the clock on 2026-11-10)
+// ownerOnly  also add closed tasks in the two forms that only the owner's app may save: closed before closing recorded
+//            "Done" or "Not needed" (no closedAs field), and closed as not needed without a reason (he may skip the reason).
+//            The database refuses both from anything but the app, so the two-device test, which loads the list the way
+//            a Claude session would, leaves them out.
 //
 // The tests rely on a few facts about this list. Keep them true when you edit it:
 //   - more than 15 tasks are overdue or due today, and the oldest overdue one does not repeat
@@ -21,7 +23,7 @@ const S_APPS = 'seedSectionApps0001', S_DOING = 'seedSectionDoing001', S_WAIT = 
 const F_P1 = '2335522481';
 
 function buildSeed(opts) {
-  const o = { today: '2026-11-10', legacy: true, ...(opts || {}) };
+  const o = { today: '2026-11-10', ownerOnly: true, ...(opts || {}) };
   const noon = Date.parse(o.today + 'T12:00:00Z');
   const day = n => new Date(noon + n * 86400000).toISOString().slice(0, 10);
   const at = (n, hourUtc) => new Date(Date.parse(day(n) + 'T00:00:00Z') + (hourUtc == null ? 3 : hourUtc) * 3600000).toISOString();
@@ -35,8 +37,9 @@ function buildSeed(opts) {
       checked: false, completedAt: null, comments: [], todoistId: null, eis: null, status: null, story: null, createdAt: made, updatedAt: made, ...rest };
     return id;
   };
-  const closed = (n, as, why) => ({ checked: true, completedAt: at(n, 6), ...(as ? { closedAs: as, closedWhy: why || null } : {}) });
-  const claude = (n, text) => ({ ['seedlog' + String(++seq).padStart(5, '0')]: { at: at(n, 5), by: 'claude', text } });
+  /** The fields of a closed task: as = 'done' or 'notneeded' (null: closed before the outcome was recorded), why = one line, by = 'you' or 'claude'. */
+  const closed = (n, as, why, by) => ({ checked: true, completedAt: at(n, 6), ...(as ? { closedAs: as, closedWhy: why || null, closedBy: by || 'you' } : {}) });
+  const claude = (n, text, hourUtc) => ({ ['seedlog' + String(++seq).padStart(5, '0')]: { at: at(n, hourUtc == null ? 5 : hourUtc), by: 'claude', text } });
 
   // ---- overdue (6). The oldest one must not repeat: the screen test completes it and undoes that.
   add('Send the signed housing form', { due: due(-6), priority: 2, todoistId: 'seedTd0001' });
@@ -122,14 +125,15 @@ function buildSeed(opts) {
     story: { text: '- Claude collected the bus prices.\n- The train prices are next, because he wants both before choosing.', at: at(-1, 6), by: 'claude' } });
   add('[Claude] Draft the cover letter from the resume', { projectId: P_CLAUDE, sectionId: S_BLOCK, status: 'waiting', description: '**Blocker:** the resume file is not shared yet.' });
 
-  // ---- closed tasks: done, not needed, and (legacy) closed before the outcome was recorded
+  // ---- closed tasks: done or not needed, closed by him or by Claude, with and without a line about it.
+  // The two that Claude closed carry Claude's own log entry from the same moment, as a session writes it.
   add('Submit the lab report', { projectId: P_SCHOOL, ...closed(-1, 'done') });
-  add('Buy the textbook', { ...closed(-2, 'done', 'Bought the used copy at the campus store'), log: claude(-2, 'Done: bought the used copy at the campus store.') });
-  add('Book the campus tour for visitors', { ...closed(-2, 'notneeded', 'Plan changed: the visit was cancelled'), log: claude(-2, 'Not needed: the visit was cancelled, so there is no tour to book.') });
+  add('Buy the textbook', { ...closed(-2, 'done', 'Bought the used copy at the campus store', 'claude'), log: claude(-2, 'Done: bought the used copy at the campus store.', 6) });
+  add('Book the campus tour for visitors', { ...closed(-2, 'notneeded', 'Plan changed: the visit was cancelled', 'claude'), log: claude(-2, 'Not needed: the visit was cancelled, so there is no tour to book.', 6) });
   add('Reply to the survey', { ...closed(-5, 'notneeded', 'Too late') });
   add('Register for the seminar', { projectId: P_CAREER, ...closed(-8, 'done') });
-  add('Ask about the club fee', { ...closed(-9, 'notneeded') });
-  if (o.legacy) {
+  if (o.ownerOnly) {
+    add('Ask about the club fee', { ...closed(-9, 'notneeded') });
     add('Old task from before the outcome was recorded', { ...closed(-12, null) });
     add('Another old finished task', { priority: 2, ...closed(-20, null) });
   }

@@ -229,6 +229,11 @@ def run():
     out, err, rc = psql("insert into public.docs (col, id, data) values ('tasks', 'c1', '%s'), ('tasks', 'c2', '%s')" % (q({'content': 'Call the bank', 'checked': False}), q({'content': 'No checked field'})))
     out2, err2, rc2 = upsert('c5', {'content': 'New from the morning triage', 'checked': False, 'completedAt': None})
     check('a session adds open tasks', rc == 0 and rc2 == 0 and row('c1')['d'] == {'content': 'Call the bank', 'checked': False} and row('c2')['d'] == {'content': 'No checked field'} and row('c5')['d']['completedAt'] is None, err + err2)
+    out, err, rc = upsert('c1-typo', {'checked': True, 'closedAs': 'done', 'closedWhy': 'Sent it'})
+    out2, err2, rc2 = psql("insert into public.docs (col, id, data) values ('tasks', 'c9', '%s')" % q({'content': '   ', 'checked': False}))
+    check('a merge aimed at an id that does not exist is refused instead of adding an empty task', rc != 0 and 'there is no task with the id "c1-typo"' in err and row('c1-typo') is None and rc2 != 0 and 'A new task needs "content"' in err2 and row('c9') is None, err + err2)
+    out, err, rc = psql("insert into public.docs (col, id, data) values ('projects', 'p-new', '%s')" % q({'name': 'A new project'}))
+    check('... and only tasks need content', rc == 0 and row('p-new', 'projects')['d'] == {'name': 'A new project'}, err)
     out, err, rc = merge('c1', {'checked': True, 'completedAt': '2026-12-21T01:00:00.000Z'})
     check('a session cannot close a task without an outcome', rc != 0 and 'without saying whether it is done or not needed' in err and '"closedAs": "notneeded"' in err and row('c1')['d'] == {'content': 'Call the bank', 'checked': False}, err)
     out, err, rc = upsert('c1', {'checked': True})
@@ -305,6 +310,8 @@ def run():
     res, err = apply([{'op': 'set', 'col': 'tasks', 'id': 'b1', 'data': {'content': 'Closed before the rule', 'checked': True, 'completedAt': '2026-11-30T00:00:00.000Z'}},
                       {'op': 'set', 'col': 'tasks', 'id': 'b2', 'data': {'content': 'Closed by a session', 'checked': True, 'completedAt': '2026-12-21T00:00:00.000Z', 'closedAs': 'notneeded', 'closedWhy': 'Duplicate', 'closedBy': 'claude'}}])
     check('restoring a backup in the app keeps closed tasks as they were', res and res['rejected'] == [] and res['rows'][0]['data'] == {'content': 'Closed before the rule', 'checked': True, 'completedAt': '2026-11-30T00:00:00.000Z'} and res['rows'][1]['data']['closedBy'] == 'claude', json.dumps(res) + err)
+    res, err = apply([{'op': 'set', 'col': 'tasks', 'id': 'a-empty', 'data': {'content': ''}}])
+    check('the app is never refused, also for a task without a name', res and res['rejected'] == [] and row('a-empty')['d'] == {'content': ''}, json.dumps(res) + err)
 
     # tasks closed before the rule (no outcome recorded)
     out, err, rc = upsert('b1', {'log': {'k': {'at': '2026-12-21T03:00:00.000Z', 'by': 'claude', 'text': 'Looked at it'}}})

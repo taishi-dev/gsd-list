@@ -82,6 +82,9 @@ const ICONS = {
   arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   expand: '<path d="M14 5h5v5M19 5l-6 6M10 19H5v-5M5 19l6-6"/>',
   shrink: '<path d="M19 10h-5V5M14 10l5-5M5 14h5v5M10 14l-5 5"/>',
+  notneeded: '<circle cx="12" cy="12" r="7.500"/><path d="m9.300 9.300 5.400 5.400M14.700 9.300l-5.400 5.400"/>',
+  cross: '<path d="m7 7 10 10M17 7 7 17" stroke-width="2.400"/>',
+  undo: '<path d="M8 8.500h6.500a4.500 4.500 0 0 1 0 9H8"/><path d="m11 5.500-3 3 3 3"/>',
 };
 function Ic({ n, s = 24, style }) {
   return html`<svg width=${s} height=${s} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style=${style} dangerouslySetInnerHTML=${{ __html: ICONS[n] || '' }}></svg>`;

@@ -2,9 +2,17 @@
    Every task carries a log (what changed, when), an optional story (a short "what happened and why", written by
    Claude in the nightly review) and a status. The same data becomes one Markdown note per task in the vault,
    plus index notes, so a person or a Claude session can read where things stand without opening the app. */
-const STATUS = { todo: 'Not started', doing: 'Ongoing', waiting: 'Waiting', done: 'Done' };
+const STATUS = { todo: 'Not started', doing: 'Ongoing', waiting: 'Waiting', done: 'Done', notneeded: 'Not needed' };
+/* How a task leaves the list. A closed task (checked) says why it is gone: closedAs is 'done' or 'notneeded', closedWhy is
+   one optional line (the reason, or what came of it), closedBy is 'you' or 'claude'. A task closed before these fields
+   existed has none of them and reads as done. Nothing is closed without an outcome, and closing is not erasing. */
+const CLOSE_REASONS = ['Plan changed', 'Solved itself', 'Someone else did it', 'Too late', 'Duplicate'];
+const closedAs = t => (!t || !t.checked ? null : t.closedAs === 'notneeded' ? 'notneeded' : 'done');
+const closedWhy = t => (t && t.checked ? String(t.closedWhy || '').trim() : '');
+const noDot = s => String(s || '').replace(/[.\s]+$/, '');
+const closeNote = (as, why) => (as === 'notneeded' ? 'Not needed' : 'Completed') + (why ? ': ' + why : '');
 function statusOf(t) {
-  if (t.checked) return 'done';
+  if (t.checked) return closedAs(t);
   if (t.status === 'todo' || t.status === 'doing' || t.status === 'waiting') return t.status;
   const sec = t.sectionId && S.sections.get(t.sectionId), sn = sec ? String(sec.name).toLowerCase() : '';
   if (/wait|block|待ち|保留/.test(sn)) return 'waiting';
@@ -22,7 +30,12 @@ const plainText = s => String(s || '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
 function changeNotes(t, f) {
   const out = [], st = S.settings, day = d => fmtDay(d, st, true);
   if ('content' in f && f.content !== t.content) out.push('Renamed. Before: "' + clip(plainText(titleOf(t)), 70) + '"');
-  if ('checked' in f && !!f.checked !== !!t.checked) out.push(f.checked ? 'Completed' : 'Reopened');
+  if ('checked' in f && !!f.checked !== !!t.checked) out.push(f.checked ? closeNote(f.closedAs, f.closedWhy) : 'Reopened');
+  else if (t.checked && ('closedAs' in f || 'closedWhy' in f)) {
+    const was = closedAs(t), now = 'closedAs' in f ? (f.closedAs === 'notneeded' ? 'notneeded' : 'done') : was, w = 'closedWhy' in f ? String(f.closedWhy || '').trim() : closedWhy(t);
+    if (now !== was) out.push('Changed to ' + (now === 'notneeded' ? 'not needed' : 'done') + (w ? ': ' + w : ''));
+    else if (w !== closedWhy(t)) out.push(w ? (now === 'notneeded' ? 'Reason: ' : 'Result: ') + w : now === 'notneeded' ? 'Reason removed' : 'Result removed');
+  }
   if ('due' in f) {
     const a = (t.due && t.due.date) || null, b = (f.due && f.due.date) || null, ar = (t.due && t.due.recurring && t.due.string) || '', br = (f.due && f.due.recurring && f.due.string) || '';
     if (a !== b) out.push(f.lastCompletedAt ? 'Completed this round. Next: ' + day(b) : !a ? 'Date set to ' + day(b) : !b ? 'Date removed (was ' + day(a) + ')' : 'Date moved from ' + day(a) + ' to ' + day(b));
@@ -44,7 +57,10 @@ function timelineOf(t) {
   for (const [k, e] of log) ev.push({ k, at: e.at, by: e.by || 'you', text: e.text, link: e.link || null });
   for (const c of t.comments || []) ev.push({ at: c.postedAt || t.createdAt || '', by: 'note', text: c.content || '', note: true, link: c.attachment && c.attachment.url ? c.attachment.url : null });
   if (t.eis && t.eis.by === 'claude' && t.eis.at) ev.push({ at: t.eis.at, by: 'claude', text: 'Sorted into the matrix' + (t.eis.reason ? ': ' + t.eis.reason : '') });
-  if (t.checked && t.completedAt && !log.some(([, e]) => e.text === 'Completed' && Math.abs(Date.parse(e.at) - Date.parse(t.completedAt)) < 120000)) ev.push({ at: t.completedAt, by: 'app', text: 'Completed' });
+  // The closing entry. The app writes one into the log itself; a task closed elsewhere gets it from its outcome fields.
+  const said = closedAs(t) === 'notneeded' ? /^(Not needed|Changed to not needed)/ : /^(Completed|Done\b|Changed to done)/;
+  if (t.checked && t.completedAt && !log.some(([, e]) => said.test(e.text) && Math.abs(Date.parse(e.at) - Date.parse(t.completedAt)) < 120000))
+    ev.push({ at: t.completedAt, by: t.closedBy === 'claude' ? 'claude' : t.closedBy === 'you' ? 'you' : 'app', text: closeNote(closedAs(t), closedWhy(t)) });
   return ev.sort((a, b) => ((Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)) || String(a.k || '').localeCompare(String(b.k || '')));
 }
 const WHO = { you: 'You', claude: 'Claude', app: '', note: 'Note', todoist: 'Todoist' };
@@ -55,7 +71,9 @@ function outlineOf(t) {
   if (first && first.at) out.push((t.todoistId ? 'Added in Todoist on ' : 'Added on ') + d(first.at) + '.');
   if (moves.length) out.push('The date was moved ' + (moves.length === 1 ? 'once' : moves.length + ' times') + '. Last change: ' + moves[moves.length - 1].text.replace(/^Date moved /, '') + '.');
   if (notes.length) out.push(notes.length + (notes.length === 1 ? ' note' : ' notes') + '. Latest (' + d(notes[notes.length - 1].at) + '): ' + clip(plainText(notes[notes.length - 1].text), 160));
-  out.push(s === 'done' ? 'Completed' + (t.completedAt ? ' on ' + d(t.completedAt) : '') + '.' : s === 'waiting' ? 'Waiting on someone or something.' : s === 'doing' ? 'Ongoing.' : 'Not started yet.');
+  const cw = noDot(closedWhy(t)), when = t.completedAt ? ' on ' + d(t.completedAt) : '', who = t.closedBy === 'claude' ? ' by Claude' : '';
+  out.push(s === 'done' ? 'Completed' + when + who + (cw ? ': ' + cw : '') + '.' : s === 'notneeded' ? 'Closed as not needed' + when + who + (cw ? ': ' + cw : '') + '.'
+    : s === 'waiting' ? 'Waiting on someone or something.' : s === 'doing' ? 'Ongoing.' : 'Not started yet.');
   return out;
 }
 const storyStale = t => !!(t.story && t.story.at) && timelineOf(t).filter(e => (Date.parse(e.at) || 0) > Date.parse(t.story.at) + 1000 && e.by !== 'claude').length;
@@ -75,9 +93,13 @@ function noteOf(t) {
     'gsd_id: ' + yq(t.id), 'status: ' + yq(STATUS[s]), 'block: ' + yq(BLOCK[e.q][0]), 'project: ' + yq(projName(t.projectId))];
   if (t.due && t.due.date) L.push('due: ' + t.due.date);
   if (t.deadline) L.push('deadline: ' + t.deadline);
-  if (t.checked && t.completedAt) L.push('completed: ' + ymd(new Date(t.completedAt)));
+  const cw = noDot(closedWhy(t));
+  if (t.checked && t.completedAt) L.push('closed: ' + ymd(new Date(t.completedAt)));
+  if (t.checked && t.closedAs) L.push('closed_as: ' + closedAs(t));
+  if (cw) L.push('closed_why: ' + yq(cw));
+  if (t.checked && t.closedBy) L.push('closed_by: ' + (t.closedBy === 'claude' ? 'claude' : 'you'));
   L.push('priority: P' + (t.priority || 4), '---', '', '# ' + title, '');
-  L.push('**Status:** ' + STATUS[s] + (t.checked ? '' : '. **Block:** ' + BLOCK[e.q][0] + ' (' + BLOCK[e.q][1] + ')') + (di && !t.checked ? '. **Due:** ' + di.text + (t.due.recurring ? ' (' + t.due.string + ')' : '') : '') + '. **Project:** ' + projName(t.projectId) + '.');
+  L.push('**Status:** ' + STATUS[s] + (cw ? '. **' + (s === 'notneeded' ? 'Why' : 'Result') + ':** ' + cw : '') + (t.checked ? '' : '. **Block:** ' + BLOCK[e.q][0] + ' (' + BLOCK[e.q][1] + ')') + (di && !t.checked ? '. **Due:** ' + di.text + (t.due.recurring ? ' (' + t.due.string + ')' : '') : '') + '. **Project:** ' + projName(t.projectId) + '.');
   if (link) L.push('', '[Open this task in GSD list](' + link + ')');
   L.push('', '## What happened and why', '');
   if (t.story && t.story.text) { L.push(String(t.story.text).trim()); const n = storyStale(t); L.push('', '*Summary written ' + stampOf(t.story.at) + (n ? '. ' + n + (n === 1 ? ' newer entry is' : ' newer entries are') + ' in the full history below' : '') + '.*'); }
@@ -91,10 +113,11 @@ function noteOf(t) {
     lines.slice(1).forEach(l => L.push('>   ' + l));
   });
   const rel = []; if (par) rel.push(mdLink(plainText(titleOf(par)) || 'Parent task', noteName(par))); kids.forEach(k => rel.push(mdLink(plainText(titleOf(k)) || 'Task', noteName(k))));
-  L.push('', 'Related: ' + (rel.length ? rel.join(', ') : 'none'), 'Up: ' + (t.checked ? '[Finished tasks](DONE.md)' : '[Open tasks](INDEX.md)'), '');
+  L.push('', 'Related: ' + (rel.length ? rel.join(', ') : 'none'), 'Up: ' + (t.checked ? '[Closed tasks](DONE.md)' : '[Open tasks](INDEX.md)'), '');
   return L.join('\n');
 }
-/** Every file the vault folder should hold: { 'INDEX.md': text, 'Tasks/INDEX.md': text, 'Tasks/DONE.md': text, 'Tasks/<name>.md': text }. */
+/** Every file the vault folder should hold: { 'INDEX.md': text, 'Tasks/INDEX.md': text, 'Tasks/DONE.md': text, 'Tasks/<name>.md': text }.
+    DONE.md lists every closed task under "Done" or "Not needed" (the file keeps its name, so old links still work). */
 function vaultFiles() {
   const today = todayYmd(), st = S.settings, tasks = [...S.tasks.values()].filter(t => !isHeading(t)), open = tasks.filter(t => !t.checked), done = tasks.filter(t => t.checked);
   const files = {}, n = { doing: 0, waiting: 0, todo: 0 };
@@ -107,18 +130,24 @@ function vaultFiles() {
   const I = ['---', 'title: "Open tasks"', 'date: ' + today, 'tags: [gsd-list]', '---', '', '# Open tasks', '', open.length + ' open: ' + n.doing + ' ongoing, ' + n.waiting + ' waiting, ' + n.todo + ' not started. Written ' + stampOf(nowIso()) + '.', ''];
   [1, 2, 3, 4].forEach(k => { I.push('## ' + BLOCK[k][0] + ' (' + BLOCK[k][1] + ', ' + Q[k].length + ')', ''); Q[k].forEach((r, i) => I.push((i + 1) + '. ' + line(r.t, r.e))); if (!Q[k].length) I.push('Nothing here.'); I.push(''); });
   if (rest.length) { I.push('## Sub-tasks without a date (' + rest.length + ')', ''); rest.forEach(t => I.push('- ' + line(t, null))); I.push(''); }
-  I.push('Related: [Finished tasks](DONE.md)', 'Up: [GSD list](../INDEX.md)', '');
+  I.push('Related: [Closed tasks](DONE.md)', 'Up: [GSD list](../INDEX.md)', '');
   files['Tasks/INDEX.md'] = I.join('\n');
-  const D = ['---', 'title: "Finished tasks"', 'date: ' + today, 'tags: [gsd-list]', '---', '', '# Finished tasks', '', done.length + ' finished, newest first.', ''];
-  done.sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || ''))).forEach(t => D.push('- ' + mdLink(plainText(titleOf(t)) || 'Task', noteName(t)) + ': done' + (t.completedAt ? ' ' + fmtDay(ymd(new Date(t.completedAt)), st, true) : '')));
+  done.sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')));
+  const fin = done.filter(t => closedAs(t) === 'done'), nn = done.filter(t => closedAs(t) === 'notneeded');
+  const cline = t => { const cw = noDot(closedWhy(t)); return '- ' + mdLink(plainText(titleOf(t)) || 'Task', noteName(t)) + ': ' + (closedAs(t) === 'notneeded' ? 'not needed' : 'done') + (t.completedAt ? ' ' + fmtDay(ymd(new Date(t.completedAt)), st, true) : '') + (t.closedBy === 'claude' ? ', closed by Claude' : '') + (cw ? '. ' + (closedAs(t) === 'notneeded' ? 'Why: ' : 'Result: ') + cw : ''); };
+  const D = ['---', 'title: "Closed tasks"', 'date: ' + today, 'tags: [gsd-list]', '---', '', '# Closed tasks', '',
+    done.length + ' closed: ' + fin.length + ' done, ' + nn.length + ' not needed. Newest first. A closed task stays here, so it is always clear why it left the list.', '',
+    '## Done (' + fin.length + ')', ''];
+  fin.forEach(t => D.push(cline(t))); if (!fin.length) D.push('Nothing here.');
+  D.push('', '## Not needed (' + nn.length + ')', ''); nn.forEach(t => D.push(cline(t))); if (!nn.length) D.push('Nothing here.');
   D.push('', 'Related: [Open tasks](INDEX.md)', 'Up: [GSD list](../INDEX.md)', '');
   files['Tasks/DONE.md'] = D.join('\n');
   files['INDEX.md'] = ['---', 'title: "GSD list"', 'date: ' + today, 'tags: [gsd-list]', '---', '', '# GSD list', '',
     'Notes written by the GSD list app: one note per task with its status, a short story of what happened and why, and the full history behind a fold.',
     'The app rewrites these files. To add your own thoughts, write a note on the task in the app, or a separate note that links here.', '',
     '- [Open tasks](Tasks/INDEX.md): what is on the list now, by matrix block, the most urgent first (' + open.length + ')',
-    '- [Finished tasks](Tasks/DONE.md): everything completed, newest first (' + done.length + ')', '',
-    'Status words: not started, ongoing, waiting, done. Each task note links back to the task in the app.', ''].join('\n');
+    '- [Closed tasks](Tasks/DONE.md): everything that left the list, as done or as not needed, newest first (' + done.length + ')', '',
+    'Status words: not started, ongoing, waiting, done, not needed. Each task note links back to the task in the app.', ''].join('\n');
   return files;
 }
 

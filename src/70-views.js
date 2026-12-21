@@ -1,4 +1,4 @@
-/* ===== Views: sidebar, lists, boards, upcoming, filters and labels, completed, matrix ===== */
+/* ===== Views: sidebar, lists, boards, upcoming, filters and labels, closed, matrix ===== */
 const VIEWS = ['inbox', 'today', 'upcoming', 'matrix', 'filters-labels', 'completed'];
 function parseHash() {
   const hs = (location.hash || '').replace(/^#/, ''), m = /^(project|label|filter)-(.+)$/.exec(hs);
@@ -76,7 +76,7 @@ function Sidebar({ route, toggle }) {
       <${NavItem} on=${route.view === 'upcoming'} icon=${html`<${Ic} n="upcoming"/>`} label="Upcoming" onClick=${() => go('upcoming')} onDropTask=${dueTo(addDays(today, 1))}/>
       <${NavItem} on=${route.view === 'matrix'} icon=${html`<${Ic} n="matrix"/>`} label="Matrix" onClick=${() => go('matrix')}/>
       <${NavItem} on=${route.view === 'filters-labels' || route.view === 'label' || route.view === 'filter'} icon=${html`<${Ic} n="filters"/>`} label="Filters & Labels" onClick=${() => go('filters-labels')}/>
-      <${NavItem} on=${route.view === 'completed'} icon=${html`<${Ic} n="done"/>`} label="Completed" onClick=${() => go('completed')}/>
+      <${NavItem} on=${route.view === 'completed'} icon=${html`<${Ic} n="done"/>`} label="Closed" onClick=${() => go('completed')}/>
       ${favP.length + favL.length + favF.length ? html`<div class="side-h"><span class="tx">Favorites</span></div>
         ${favP.map(projItem)}
         ${favL.map(l => html`<${NavItem} key=${l.id} on=${route.view === 'label' && route.id === l.id} icon=${html`<span style=${{ color: colorOf(l.color), display: 'inline-grid' }}><${Ic} n="tag"/></span>`} label=${l.name} onClick=${() => go('label', l.id)}/>`)}
@@ -126,7 +126,7 @@ function DisplayBtn({ layout, onLayout, doneKey, sortKey }) {
     <${MI} icon="list" label="List" on=${layout === 'list'} close=${close} onClick=${() => onLayout('list')}/>
     <${MI} icon="board" label="Board" on=${layout === 'board'} close=${close} onClick=${() => onLayout('board')}/>
     ${sortKey ? html`<div class="msep"></div><div class="mlab">Sort by</div>${[['smart', 'Smart'], ['name', 'Name'], ['date', 'Date'], ['priority', 'Priority']].map(([k, l]) => html`<${MI} key=${k} icon="list" label=${l} on=${sortOf(sortKey) === k} close=${close} onClick=${() => setSettings({ sorts: { [sortKey]: k } })}/>`)}` : null}
-    ${doneKey ? html`<div class="msep"></div><${MI} icon="done" label="Completed tasks" on=${!!(S.settings.showDone || {})[doneKey]} close=${close} onClick=${() => setSettings({ showDone: { [doneKey]: !(S.settings.showDone || {})[doneKey] } })}/>` : null}
+    ${doneKey ? html`<div class="msep"></div><${MI} icon="done" label="Closed tasks" on=${!!(S.settings.showDone || {})[doneKey]} close=${close} onClick=${() => setSettings({ showDone: { [doneKey]: !(S.settings.showDone || {})[doneKey] } })}/>` : null}
   </div>`, { align: 'right' });
   return html`<button class="tbtn" onClick=${open}><${Ic} n="sliders" s=${20}/><span class="only-d">Display${n ? ': ' + n : ''}</span></button>`;
 }
@@ -307,14 +307,19 @@ function TaskListView({ title, tasks, note, defaults, sideOpen, toggle }) {
   </div></div>`;
 }
 
-/* ---- completed ---- */
-function CompletedView({ sideOpen, toggle }) {
-  const st = S.settings, done = [...S.tasks.values()].filter(t => t.checked).sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || ''))).slice(0, 300), by = [];
-  for (const t of done) { const d = t.completedAt ? ymd(new Date(t.completedAt)) : 'Earlier'; if (!by.length || by[by.length - 1].d !== d) by.push({ d, list: [] }); by[by.length - 1].list.push(t); }
+/* ---- closed: every task that left the list, as done or as not needed (the address stays #completed) ---- */
+function ClosedView({ sideOpen, toggle }) {
+  const st = S.settings, [f, setF0] = useState(() => { const v = ls.get('closedf', 'all'); return v === 'done' || v === 'notneeded' ? v : 'all'; }), setF = v => { setF0(v); ls.set('closedf', v); };
+  const all = [...S.tasks.values()].filter(t => t.checked), nDone = all.filter(t => closedAs(t) === 'done').length, nNn = all.length - nDone;
+  const list = all.filter(t => f === 'all' || closedAs(t) === f).sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || ''))), shown = list.slice(0, 300), by = [];
+  for (const t of shown) { const d = t.completedAt ? ymd(new Date(t.completedAt)) : 'Earlier'; if (!by.length || by[by.length - 1].d !== d) by.push({ d, list: [] }); by[by.length - 1].list.push(t); }
   return html`<${Topbar} sideOpen=${sideOpen} toggle=${toggle}/><div class="view"><div class="col800">
-    <${Head} title="Completed" sub=${countSub(done.length)}/>
+    <${Head} title="Closed" sub=${html`<${Ic} n="done" s=${16}/><span>${nDone} done · ${nNn} not needed</span>`}/>
+    <div class="seg closed-f" role="group" aria-label="Which closed tasks to show">
+      ${[['all', 'All', all.length], ['done', 'Done', nDone], ['notneeded', 'Not needed', nNn]].map(([k, l, n]) => html`<button key=${k} class=${cx(f === k && 'on')} aria-pressed=${f === k ? 'true' : 'false'} onClick=${() => setF(k)}><span>${l}</span><span class="n">${n}</span></button>`)}</div>
     ${by.map(g => html`<div key=${g.d}><${SecHead} title=${g.d === 'Earlier' ? 'Earlier' : dayHeader(g.d, st)} n=${g.list.length}/>${g.list.map(t => html`<${TaskItem} key=${t.id} t=${t} showProj/>`)}</div>`)}
-    ${done.length ? null : html`<${Empty} icon="done" title="Nothing completed yet">Tasks you check off are kept here, so you can reopen them.<//>`}
+    ${list.length > shown.length ? html`<div class="showdone">Showing the newest ${shown.length} of ${list.length}.</div>` : null}
+    ${list.length ? null : html`<${Empty} icon=${f === 'notneeded' ? 'notneeded' : 'done'} title=${f === 'notneeded' ? 'Nothing was closed as not needed' : f === 'done' ? 'Nothing done yet' : 'Nothing closed yet'}>Every task that leaves the list is kept here, as done or as not needed, so it is always clear why it is gone.<//>`}
   </div></div>`;
 }
 
@@ -328,7 +333,7 @@ function MatrixTask({ r, no }) {
     onDragStart: ev => { DRAG = { id: t.id }; ev.dataTransfer.effectAllowed = 'move'; try { ev.dataTransfer.setData('text/plain', t.id); } catch (_) { /* ignore */ } ev.currentTarget.classList.add('dragging'); },
     onDragEnd: ev => { DRAG = null; ev.currentTarget.classList.remove('dragging'); },
   };
-  return html`<div class=${cx('mt', going && 'going')} ...${dnd} title=${e.reason || null} onClick=${() => UI.openTask(t.id)}>
+  return html`<div class=${cx('mt', going && 'going')} ...${dnd} title=${e.reason || null} onContextMenu=${taskCtx(t)} onClick=${() => UI.openTask(t.id)}>
     ${no ? html`<span class="no" aria-label=${'Do number ' + no}>${no}</span>` : null}
     <span class=${'pd p' + (t.priority || 4)} aria-hidden="true"></span>
     <${Chk} t=${t} onClick=${go}/>

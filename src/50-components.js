@@ -27,9 +27,12 @@ const ProjIcon = ({ p, s = 18 }) => (!p || p.isInbox || p.id === 'inbox' ? html`
 function useFocus() { const r = useRef(null); useEffect(() => { if (r.current && !isPhone()) r.current.focus(); }, []); return r; }
 
 function Chk({ t, onClick }) {
-  return html`<button class=${cx('chk', 'p' + (t.priority || 4), t.checked && 'on')} role="checkbox" aria-checked=${t.checked ? 'true' : 'false'}
-    aria-label=${(t.checked ? 'Mark as not done: ' : 'Complete: ') + clip(t.content || '', 60)} onClick=${e => { e.stopPropagation(); onClick(e); }}><${Ic} n="check" s=${12}/></button>`;
+  const nn = closedAs(t) === 'notneeded';
+  return html`<button class=${cx('chk', 'p' + (t.priority || 4), t.checked && 'on', nn && 'nn')} role="checkbox" aria-checked=${t.checked ? 'true' : 'false'}
+    aria-label=${(nn ? 'Not needed. Reopen: ' : t.checked ? 'Mark as not done: ' : 'Complete: ') + clip(t.content || '', 60)} onClick=${e => { e.stopPropagation(); onClick(e); }}><${Ic} n=${nn ? 'cross' : 'check'} s=${12}/></button>`;
 }
+/** One line under a closed task's name: why it was not needed, or what came of it. */
+const WhyLine = ({ t }) => (closedWhy(t) ? html`<div class="t-desc t-why">${(closedAs(t) === 'notneeded' ? 'Why: ' : 'Result: ') + closedWhy(t)}</div>` : null);
 function useComplete(t) {
   const [going, setGoing] = useState(false);
   const go = () => {
@@ -44,7 +47,7 @@ function Meta({ t, showProj, showQ, noDate }) {
   const di = !t.checked ? dueInfo(t.due, st) : null;
   if (di && !noDate) out.push(html`<span class=${'m due ' + di.cls}><${Ic} n="cal" s=${12}/><span>${di.text}</span>${t.due.recurring ? html`<${Ic} n="repeat" s=${11}/>` : null}</span>`);
   else if (di && (t.due.time || t.due.recurring)) out.push(html`<span class=${'m due ' + (di.cls === 'over' ? 'over' : 'later')}>${t.due.time ? html`<${Ic} n="clock" s=${12}/><span>${t.due.time}</span>` : null}${t.due.recurring ? html`<${Ic} n="repeat" s=${11}/>` : null}</span>`);
-  if (t.checked && t.completedAt) out.push(html`<span class="m"><${Ic} n="done" s=${12}/><span>${fmtStamp(t.completedAt)}</span></span>`);
+  if (t.checked) { const nn = closedAs(t) === 'notneeded'; out.push(html`<span class=${cx('m out', nn && 'nn')}><${Ic} n=${nn ? 'notneeded' : 'done'} s=${12}/><span>${[nn ? 'Not needed' : 'Done', t.completedAt ? fmtStamp(t.completedAt) : '', t.closedBy === 'claude' ? 'by Claude' : ''].filter(Boolean).join(' · ')}</span></span>`); }
   if (t.deadline && !t.checked) { const n = diffDays(t.deadline, today); out.push(html`<span class=${cx('m dl', n < 0 ? 'over' : n <= 3 && 'near')} title="Deadline"><${Ic} n="target" s=${12}/><span>${fmtDay(t.deadline, st)}</span></span>`); }
   if (kids.length) out.push(html`<span class="m"><${Ic} n="sub" s=${12}/><span>${kids.filter(k => k.checked).length}/${kids.length}</span></span>`);
   if (t.comments && t.comments.length) out.push(html`<span class="m"><${Ic} n="comment" s=${12}/><span>${t.comments.length}</span></span>`);
@@ -69,6 +72,24 @@ function quickDates() {
   ];
 }
 
+/** Deleting is for a task added by mistake. A task that is done or not needed is closed instead, so it stays under Closed. */
+function askDelete(t) {
+  if (isHeading(t)) { A.deleteTask(t.id); return; }
+  const n = descendants(t.id).length;
+  UI.confirm({ title: 'Delete this task?', ok: 'Delete', onOk: () => A.deleteTask(t.id), alt: t.checked ? null : { label: 'Not needed…', fn: () => UI.notNeeded(t.id) },
+    text: 'Deleting is for a task added by mistake. It disappears' + (n ? ' with its ' + n + (n === 1 ? ' sub-task' : ' sub-tasks') : '') + ', and nothing records why. If it is done or not needed, close it that way: it stays under Closed.' });
+}
+/** Menu rows that close a task (done, or not needed with a reason) or reopen it. */
+function closeItems(t, close) {
+  const as = closedAs(t);
+  if (t.checked) return html`
+    <${MI} icon="done" label="Done" on=${as === 'done'} close=${close} onClick=${() => as !== 'done' && A.closeTask(t.id, 'done')}/>
+    <${MI} icon="notneeded" label=${as === 'notneeded' ? 'Not needed: change the reason…' : 'Not needed…'} on=${as === 'notneeded'} close=${close} onClick=${() => UI.notNeeded(t.id)}/>
+    <${MI} icon="undo" label="Reopen" close=${close} onClick=${() => A.reopenTask(t.id)}/>`;
+  return html`
+    <${MI} icon="done" label="Done" close=${close} onClick=${() => A.toggleTask(t.id)}/>
+    <${MI} icon="notneeded" label="Not needed…" close=${close} onClick=${() => UI.notNeeded(t.id)}/>`;
+}
 function TaskMenu({ t, close, rect }) {
   const today = todayYmd(), e = eisOf(t, today), locked = t.eis && t.eis.by === 'user';
   const due = d => { A.updateTask(t.id, { due: keepDue(t, d) }); close(); };
@@ -89,11 +110,19 @@ function TaskMenu({ t, close, rect }) {
     <div class="msep"></div>
     <${MI} icon="move" label="Move to…" close=${close} onClick=${() => UI.pop(rect, c => html`<${ProjectPicker} value=${t} close=${c} onPick=${w => A.moveTask(t.id, w)}/>`, { align: 'right' })}/>
     <${MI} icon="copy" label="Duplicate" close=${close} onClick=${() => A.duplicateTask(t.id)}/>
+    ${isHeading(t) ? null : html`<div class="msep"></div><div class="mlab">${t.checked ? 'Closed as' : 'Close it as'}</div>${closeItems(t, close)}`}
     <div class="msep"></div>
-    <${MI} icon="trash" label="Delete" danger close=${close} onClick=${() => A.deleteTask(t.id)}/>
+    <${MI} icon="trash" label="Delete" danger close=${close} onClick=${() => askDelete(t)}/>
   </div>`;
 }
 const openTaskMenu = (anchor, t) => UI.pop(anchor, (close, rect) => html`<${TaskMenu} t=${S.tasks.get(t.id) || t} close=${close} rect=${rect}/>`, { align: 'right', width: 256 });
+/** Right-click on a computer, long press on a phone: the task's menu (date, priority, close it as done or as not needed). */
+const taskCtx = t => e => {
+  if (e.target.closest('a, input, textarea')) return;
+  e.preventDefault(); e.stopPropagation();
+  const at = e.clientX > 0 || e.clientY > 0 ? { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY } : e.currentTarget;   // the menu key gives no pointer position
+  UI.pop(at, (close, rect) => html`<${TaskMenu} t=${S.tasks.get(t.id) || t} close=${close} rect=${rect}/>`, { width: 256 });
+};
 
 function ProjectPicker({ value, onPick, close }) {
   const [q, setQ] = useState(''), ref = useFocus(), rows = [];
@@ -144,13 +173,14 @@ function TaskItem({ t, depth = 0, showProj, showQ, noDate, nest, sortable, showD
       if (d && d.id !== t.id && !descendants(d.id).some(x => x.id === t.id)) A.moveTask(d.id, { projectId: t.projectId || 'inbox', sectionId: t.sectionId || null, parentId: t.parentId || null, beforeId: t.id });
     },
   } : {};
-  return html`<div class=${cx('task', sub, going && 'going', t.checked && 'done', head && 'head', dropOn && 'dropline')} ...${dnd} onClick=${e => { onLinkClick(e); if (!e.defaultPrevented) UI.openTask(t.id); }}>
+  return html`<div class=${cx('task', sub, going && 'going', t.checked && 'done', head && 'head', dropOn && 'dropline')} ...${dnd} onContextMenu=${taskCtx(t)} onClick=${e => { onLinkClick(e); if (!e.defaultPrevented) UI.openTask(t.id); }}>
       ${sortable ? html`<span class="grip only-d" title="Drag to move"><${Ic} n="grip" s=${18}/></span>` : null}
       ${nest && kidsAll.length ? html`<button class=${cx('kid only-d', shut && 'shut')} aria-label=${shut ? 'Show sub-tasks' : 'Hide sub-tasks'} onClick=${e => { e.stopPropagation(); toggleShut(t.id); }}><${Ic} n="down" s=${16}/></button>` : null}
       ${head ? null : html`<${Chk} t=${t} onClick=${go}/>`}
       <div class="t-body">
         <div class="t-content">${mdInline(titleOf(t))}</div>
         ${t.description && !t.checked ? html`<div class="t-desc">${mdInline(firstLine(t.description))}</div>` : null}
+        <${WhyLine} t=${t}/>
         <${Meta} t=${t} showProj=${showProj} showQ=${showQ} noDate=${noDate}/>
       </div>
       <div class="t-acts only-d" onClick=${stop}>
@@ -169,11 +199,12 @@ function TaskCard({ t, showProj, noDate, showQ }) {
     onDragStart: e => { DRAG = { id: t.id }; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', t.id); } catch (_) { /* ignore */ } e.currentTarget.classList.add('dragging'); },
     onDragEnd: e => { DRAG = null; e.currentTarget.classList.remove('dragging'); },
   };
-  return html`<div class=${cx('card', going && 'going', t.checked && 'done')} ...${dnd} onClick=${e => { onLinkClick(e); if (!e.defaultPrevented) UI.openTask(t.id); }}>
+  return html`<div class=${cx('card', going && 'going', t.checked && 'done')} ...${dnd} onContextMenu=${head ? null : taskCtx(t)} onClick=${e => { onLinkClick(e); if (!e.defaultPrevented) UI.openTask(t.id); }}>
     ${head ? null : html`<${Chk} t=${t} onClick=${go}/>`}
     <div class="t-body">
       <div class="t-content" style=${head ? { fontWeight: 700 } : null}>${mdInline(titleOf(t))}</div>
       ${t.description && !t.checked ? html`<div class="t-desc">${mdInline(firstLine(t.description))}</div>` : null}
+      <${WhyLine} t=${t}/>
       <${Meta} t=${t} showProj=${showProj} showQ=${showQ} noDate=${noDate}/>
     </div></div>`;
 }

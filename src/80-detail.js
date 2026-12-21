@@ -25,8 +25,10 @@ function TaskDetail({ id, close }) {
     : (e.reason ? e.reason.replace(/\.$/, '') + '. ' : '') + (e.tier === 0 ? 'Urgent: due today or overdue.' : e.tier === 1 ? 'Urgent by your rules, whatever the date.' : e.tier === 2 && e.start ? 'Urgent: time to start, so the deadline does not surprise you (start date ' + fmtDay(e.start, st, true) + ').' : e.tier === 2 ? (win === 1 ? 'Urgent: due tomorrow.' : 'Urgent: due within ' + win + ' days.') : e.mode === 'no' ? 'Marked not time-critical.' : e.n != null ? 'Not urgent yet: due in ' + e.n + ' days.' : 'Not urgent: no date.');
   const [going, go2] = [false, () => A.toggleTask(id)];
   const stat = statusOf(t), tl = head ? [] : timelineOf(t), stale = head ? 0 : storyStale(t);
+  const cAs = closedAs(t), cWhy = closedWhy(t);
   const statMenu = ev => UI.pop(ev.currentTarget, c => html`<div class="menu">
-      ${[[null, 'Automatic'], ['todo', STATUS.todo], ['doing', STATUS.doing], ['waiting', STATUS.waiting]].map(([k, l]) => html`<${MI} key=${l} label=${l} on=${(t.status || null) === k} close=${c} onClick=${() => A.updateTask(id, { status: k })}/>`)}</div>`, { width: 200 });
+      ${t.checked ? closeItems(t, c) : html`${[[null, 'Automatic'], ['todo', STATUS.todo], ['doing', STATUS.doing], ['waiting', STATUS.waiting]].map(([k, l]) => html`<${MI} key=${l} label=${l} on=${(t.status || null) === k} close=${c} onClick=${() => A.updateTask(id, { status: k })}/>`)}
+        <div class="msep"></div><div class="mlab">Close it as</div>${closeItems(t, c)}`}</div>`, { width: 250 });
   return html`<div class="scrim" onMouseDown=${ev => { if (ev.target === ev.currentTarget) shut(); }}>
     <div class="detail" role="dialog" aria-label="Task details" onClick=${onLinkClick}>
       <div class="dt-h">
@@ -48,6 +50,8 @@ function TaskDetail({ id, close }) {
                   <textarea ref=${dRef} id="dt-desc" class="de" rows="2" value=${de} placeholder="Description" aria-label="Description" onInput=${ev => setDe(ev.target.value)} onKeyDown=${keys}></textarea>
                   <div class="row"><button class="btn sec" onClick=${() => setEdit(null)}>Cancel</button><button class="btn pri" onClick=${save}>Save</button></div></div>`
                 : html`<div class="dt-title" style=${t.checked ? { textDecoration: 'line-through', color: 'var(--fg-3)' } : null} onClick=${ev => { if (!ev.target.closest('a')) startEdit('title'); }}>${mdInline(titleOf(t))}</div>
+                  ${t.checked && !head ? html`<div class=${cx('dt-out', cAs === 'notneeded' && 'nn')}><${Ic} n=${cAs === 'notneeded' ? 'notneeded' : 'done'} s=${18}/>
+                    <div><b>${STATUS[cAs]}</b>${t.completedAt ? ' · ' + fmtStamp(t.completedAt) : ''}${t.closedBy === 'claude' ? ' · closed by Claude' : ''}${cWhy ? html`<div class="why">${(cAs === 'notneeded' ? 'Why: ' : 'Result: ') + cWhy}</div>` : null}</div></div>` : null}
                   <div class=${cx('dt-descv', !t.description && 'ph')} onClick=${ev => { if (!ev.target.closest('a')) startEdit('desc'); }}>
                     ${t.description ? html`<${Md} text=${t.description}/>` : html`<span style="display:inline-flex;gap:6px;align-items:center"><${Ic} n="desc" s=${16}/>Description</span>`}</div>`}
             </div>
@@ -94,8 +98,8 @@ function TaskDetail({ id, close }) {
           <div class="sf"><div class="lb">Priority</div>
             <button class="val" onClick=${ev => UI.pop(ev.currentTarget, c => html`<${PriorityMenu} value=${t.priority} close=${c} onPick=${v => A.updateTask(id, { priority: v })}/>`)}><${Flag} p=${t.priority || 4} s=${16}/><span class="tx">P${t.priority || 4}</span></button></div>
           ${head ? null : html`<div class="sf"><div class="lb">Status</div>
-            ${t.checked ? html`<div class="val" style="cursor:default"><span class=${'stdot ' + stat}></span><span class="tx">Done</span></div>`
-              : html`<button class="val" onClick=${statMenu}><span class=${'stdot ' + stat}></span><span class="tx">${STATUS[stat]}${t.status ? '' : ' (automatic)'}</span></button>`}</div>`}
+            <button class="val" id="dt-status" onClick=${statMenu}><span class=${'stdot ' + stat}></span><span class="tx">${STATUS[stat]}${t.checked || t.status ? '' : ' (automatic)'}</span></button>
+            ${cWhy ? html`<div class="qwhy">${(cAs === 'notneeded' ? 'Why: ' : 'Result: ') + cWhy}</div>` : null}</div>`}
           <div class="sf"><div class="lb">Labels<span class="sp"></span>
               <button class="ibtn" style="width:22px;height:22px" aria-label="Edit labels" onClick=${ev => UI.pop(ev.currentTarget, () => html`<${LabelPicker} value=${t.labels || []} onChange=${v => { A.ensureLabels(v); A.updateTask(id, { labels: v }); }}/>`, { align: 'right' })}><${Ic} n="plus" s=${16}/></button></div>
             ${(t.labels || []).length ? html`<div class="lchips">${t.labels.map(l => html`<span class="lchip" key=${l}>${l}<button class="x" aria-label=${'Remove label ' + l} onClick=${() => A.updateTask(id, { labels: t.labels.filter(x => x !== l) })}><${Ic} n="close" s=${12}/></button></span>`)}</div>` : null}</div>
@@ -104,7 +108,7 @@ function TaskDetail({ id, close }) {
             <div class="qwhy">${why} ${e.by === 'user' ? html`<button onClick=${() => clearQuadrant(id)}>Let the rules decide</button>` : e.by === 'claude' ? '(Sorted by Claude.)' : '(Keyword rule, not yet read by Claude.)'}</div></div>`}
           <div class="sf" style="font-size:12px;color:var(--fg-2)">
             ${t.createdAt ? html`<div>Added ${fmtStamp(t.createdAt)}</div>` : null}
-            ${t.checked && t.completedAt ? html`<div>Completed ${fmtStamp(t.completedAt)}</div>` : null}
+            ${t.checked && t.completedAt ? html`<div>${cAs === 'notneeded' ? 'Closed as not needed' : 'Done'} ${fmtStamp(t.completedAt)}${t.closedBy === 'claude' ? ', by Claude' : ''}</div>` : null}
             ${t.duration ? html`<div>Takes about ${fmtDur(t.duration)}</div>` : null}
             ${t.todoistId ? html`<div><a data-ext="1" href=${'https://app.todoist.com/app/task/' + t.todoistId} target="_blank" rel="noopener noreferrer" style="text-decoration:underline">Open the original in Todoist</a></div>` : null}
           </div>

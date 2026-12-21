@@ -41,6 +41,7 @@ create or replace trigger docs_touch before insert or update on public.docs
 --   Everything else (SQL from a Claude session or a scheduled task) is refused unless it says closedAs, gives
 --   closedWhy for 'notneeded', and leaves the row in place: it may not set deleted on a task or delete its row.
 --   The error text says what to write instead.
+--   It also refuses to add a task without "content": that is what a merge aimed at a mistyped id would do.
 -- Reopening a task (checked = false) clears closedAs, closedWhy, closedBy and completedAt.
 -- A closed task without closedAs was closed before this rule existed. It can still be edited, and labelled later.
 create or replace function private.gsd_task_close_guard() returns trigger
@@ -66,6 +67,10 @@ begin
     -- there, the update that follows is checked instead, with the merged document.
     perform 1 from public.docs d where d.col = new.col and d.id = new.id;
     if found then return new; end if;
+    -- A merge aimed at an id that does not exist would add an empty task and leave the real one untouched.
+    if not app and coalesce(btrim(new.data ->> 'content'), '') = '' then
+      raise exception 'GSD list: there is no task with the id "%", so this would add an empty task and change nothing else. Check the id. (A new task needs "content".)', new.id using errcode = 'P0001';
+    end if;
   else
     was_checked := coalesce((old.data -> 'checked') = 'true'::jsonb, false);
     old_as := old.data ->> 'closedAs';

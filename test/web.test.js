@@ -7,7 +7,7 @@ const { buildSeed } = require('./seed');
 const SP = process.env.GSD_TEST_OUT || path.join(__dirname, '..', '.test-out');
 const SHOTS = path.join(SP, 'shots'); fs.mkdirSync(SHOTS, { recursive: true });
 // The made-up list, dated from today in Tokyo (the devices in this test use the real clock).
-const seed = buildSeed({ today: new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10), legacy: false });
+const seed = buildSeed({ today: new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10), ownerOnly: false });
 const EMAIL = 'tester@example.com', PW = 'correct horse 42', PW2 = 'another horse 43', CODE = 'Setup_Code-0123456789abcdefXYZ';
 let failed = 0;
 const check = (label, ok, extra) => { if (!ok) failed++; console.log((ok ? 'ok   ' : 'FAIL ') + label + (extra && !ok ? '  ' + String(extra).slice(0, 400) : '')); };
@@ -19,6 +19,8 @@ const taskBy = (page, content) => yk(page, c => { const t = [...window.__yk.S.ta
 const hasTask = (page, content, ms) => until(page, c => [...window.__yk.S.tasks.values()].some(x => x.content === c), content, ms);
 const pending = page => yk(page, () => window.__yk.GSD.status().pending);
 const settled = (page, ms) => until(page, () => { const s = window.__yk.GSD.status(); return s.pending === 0 && !s.syncing; }, null, ms || 10000);
+const idOf = (page, content) => yk(page, c => { const t = [...window.__yk.S.tasks.values()].find(x => x.content === c); return t ? t.id : null; }, content);
+const closedLike = (page, id, want, ms) => until(page, ([i, w]) => { const t = window.__yk.S.tasks.get(i); return !!t && Object.keys(w).every(k => (t[k] == null ? null : t[k]) === w[k]); }, [id, want], ms);
 
 (async () => {
   fake.startDb();
@@ -88,8 +90,23 @@ const settled = (page, ms) => until(page, () => { const s = window.__yk.GSD.stat
   const tp = await taskBy(B, 'Typed on the phone');
   check('with its date and priority', !!tp && tp.priority === 1 && !!tp.due && /^\d{4}-\d\d-\d\d$/.test(tp.due.date), JSON.stringify(tp && { p: tp.priority, due: tp.due }));
   await yk(B, id => window.__yk.A.toggleTask(id), tp.id);
-  check('completing it on the computer shows on the phone', await until(A, id => { const t = window.__yk.S.tasks.get(id); return !!t && t.checked === true; }, tp.id));
+  check('completing it on the computer shows on the phone, closed as done', await closedLike(A, tp.id, { checked: true, closedAs: 'done', closedBy: 'you', closedWhy: null }), JSON.stringify(await yk(A, id => window.__yk.S.tasks.get(id), tp.id)));
   await settled(A); await settled(B);
+
+  // ---- 5b. not needed, on the phone: the reason is optional for the owner, and can be added later
+  const row1 = async id => (await srv.sql("select data, deleted from public.docs where col = 'tasks' and id = $1", [id])).rows[0];
+  const laundry = await idOf(A, 'Do the laundry');
+  await yk(A, id => window.__yk.A.closeTask(id, 'notneeded'), laundry);
+  check('"not needed" without a reason, set on the phone, reaches the computer', await closedLike(B, laundry, { checked: true, closedAs: 'notneeded', closedWhy: null, closedBy: 'you' }), JSON.stringify(await yk(B, id => window.__yk.S.tasks.get(id), laundry)));
+  await settled(A);
+  let sr = (await row1(laundry)).data;
+  check('the database took it as the owner wrote it', sr.checked === true && sr.closedAs === 'notneeded' && sr.closedBy === 'you' && !sr.closedWhy && !!sr.completedAt && (await yk(A, () => window.__yk.GSD.status().error)) == null, JSON.stringify(sr));
+  await yk(B, id => window.__yk.A.closeTask(id, 'notneeded', 'Solved itself: a friend lent me clean clothes'), laundry);
+  check('a reason added later on the computer shows on the phone', await closedLike(A, laundry, { closedAs: 'notneeded', closedWhy: 'Solved itself: a friend lent me clean clothes' }));
+  await yk(A, id => window.__yk.A.reopenTask(id), laundry); await settled(A);
+  sr = (await row1(laundry)).data;
+  check('reopening clears the outcome on the server too', (await closedLike(B, laundry, { checked: false, closedAs: null, closedWhy: null, closedBy: null, completedAt: null })) && sr.checked === false && !('closedAs' in sr) && !('closedWhy' in sr) && !('closedBy' in sr) && sr.completedAt == null, JSON.stringify(sr));
+  await settled(B);
 
   // ---- 6. offline on the phone
   await phone.ctx.setOffline(true);
@@ -125,6 +142,41 @@ const settled = (page, ms) => until(page, () => { const s = window.__yk.GSD.stat
   await srv.sql("update public.docs set data = public.gsd_jsonb_merge(data, $2::jsonb) where col = 'tasks' and id = $1", [off1.id, JSON.stringify({ eis: { important: true, urgent: 'yes', cat: 'career', reason: 'Set by the nightly review', by: 'claude', at: new Date().toISOString() } })]);
   await srv.sql("insert into public.docs (col, id, data) values ('meta', 'review', $1::jsonb) on conflict (col, id) do update set data = excluded.data", [JSON.stringify({ at: new Date().toISOString(), by: 'Claude', summary: 'Test review note.', changes: [] })]);
   check('a database-side change shows up live on both devices', (await until(A, id => { const t = window.__yk.S.tasks.get(id); return !!t && !!t.eis && t.eis.reason === 'Set by the nightly review'; }, off1.id)) && (await until(B, () => !!window.__yk.S.review && window.__yk.S.review.summary === 'Test review note.')));
+
+  // ---- 8b. how a Claude session closes a task: it has to say done or not needed, and it can never erase one
+  const refused = async (q, v) => { try { await srv.sql(q, v); return ''; } catch (e) { return e.message || 'refused'; } };
+  const MERGE = "update public.docs set data = public.gsd_jsonb_merge(data, $2::jsonb) where col = 'tasks' and id = $1";
+  const UPSERT = "insert into public.docs (col, id, data) values ('tasks', $1, $2::jsonb) on conflict (col, id) do update set data = public.gsd_jsonb_merge(public.docs.data, excluded.data)";
+  const gym = await idOf(A, 'Renew the gym membership'), cleaning = await idOf(A, 'Pick up the dry cleaning'), nDocs = async () => Number((await srv.sql("select count(*) n from public.docs where col = 'tasks' and not deleted")).rows[0].n), n8 = await nDocs();
+  const r1 = await refused(MERGE, [gym, JSON.stringify({ checked: true })]), r2 = await refused(UPSERT, [gym, JSON.stringify({ checked: true, completedAt: new Date().toISOString() })]);
+  check('closing without saying done or not needed is refused, with the way to do it', /without saying whether it is done or not needed/.test(r1) && /"closedAs": "done" or "notneeded"/.test(r1) && /without saying whether it is done or not needed/.test(r2), r1 + ' || ' + r2);
+  const r3 = await refused(MERGE, [gym, JSON.stringify({ checked: true, closedAs: 'notneeded' })]), r4 = await refused(MERGE, [gym, JSON.stringify({ checked: true, closedAs: 'cancelled', closedWhy: 'x' })]);
+  check('"not needed" from a session needs its reason, and only the two outcomes exist', /needs the reason in closedWhy/.test(r3) && /must be "done" or "notneeded"/.test(r4), r3 + ' || ' + r4);
+  const r5 = await refused("update public.docs set deleted = true where col = 'tasks' and id = $1", [gym]), r6 = await refused("delete from public.docs where col = 'tasks' and id = $1", [gym]);
+  check('a session cannot erase a task', /never erases a task/.test(r5) && /never deleted/.test(r6), r5 + ' || ' + r6);
+  await sleep(600);
+  check('after the refusals the task is still open everywhere and nothing is gone', (await nDocs()) === n8 && (await row1(gym)).data.checked === false && (await yk(A, id => window.__yk.S.tasks.get(id).checked, gym)) === false && (await yk(B, id => window.__yk.S.tasks.get(id).checked, gym)) === false);
+  const nowIso = new Date().toISOString();
+  await srv.sql(UPSERT, [gym, JSON.stringify({ checked: true, closedAs: 'notneeded', closedWhy: 'Plan changed: moving to the campus gym', log: { cl8b0001: { at: nowIso, by: 'claude', text: 'Not needed: he is moving to the campus gym, so there is nothing to renew.' } } })]);
+  check('a session closes a task as not needed with its reason: both devices show it, closed by Claude', (await closedLike(A, gym, { checked: true, closedAs: 'notneeded', closedWhy: 'Plan changed: moving to the campus gym', closedBy: 'claude' })) && (await closedLike(B, gym, { checked: true, closedAs: 'notneeded', closedBy: 'claude' })), JSON.stringify((await row1(gym)).data));
+  await srv.sql(MERGE, [cleaning, JSON.stringify({ checked: true, closedAs: 'done', closedWhy: 'Picked up on Tuesday' })]);
+  check('a session closes a task as done; the time is filled in for it', (await closedLike(B, cleaning, { checked: true, closedAs: 'done', closedWhy: 'Picked up on Tuesday', closedBy: 'claude' })) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test((await row1(cleaning)).data.completedAt), JSON.stringify((await row1(cleaning)).data));
+  const tl8 = await yk(B, ids => ids.map(id => window.__yk.timelineOf(window.__yk.S.tasks.get(id)).filter(e => /Not needed|Completed/.test(e.text)).map(e => e.by + ': ' + e.text).join(' + ')), [gym, cleaning]);
+  check('the history shows who closed each and why, once', tl8[0] === 'claude: Not needed: he is moving to the campus gym, so there is nothing to renew.' && tl8[1] === 'claude: Completed: Picked up on Tuesday', JSON.stringify(tl8));
+  await B.evaluate(() => { try { localStorage.setItem('yk.closedf', JSON.stringify('all')); } catch (e) { /* ignore */ } location.hash = 'completed'; }); await B.waitForSelector('.closed-f');
+  const rowB = async c => (await B.locator('.task', { hasText: c }).first().innerText()).replace(/\s*\n\s*/g, ' / ');
+  check('the Closed list on the computer says it in words', /Why: Plan changed: moving to the campus gym/.test(await rowB('Renew the gym membership')) && /Not needed · .* · by Claude/.test(await rowB('Renew the gym membership')) && /Result: Picked up on Tuesday/.test(await rowB('Pick up the dry cleaning')) && /Done · .* · by Claude/.test(await rowB('Pick up the dry cleaning')), (await rowB('Renew the gym membership')) + ' || ' + (await rowB('Pick up the dry cleaning')));
+  await B.waitForTimeout(150); await shot(B, 'web-8b-closed-list');
+  // he disagrees on the phone: the task comes back, and a session cannot quietly drop the outcome of the other one
+  await yk(A, id => window.__yk.A.reopenTask(id), gym);
+  check('he can reopen what Claude closed', (await closedLike(B, gym, { checked: false, closedAs: null, closedBy: null })) && (await settled(A)));
+  const r7 = await refused("update public.docs set data = data - 'closedAs' where col = 'tasks' and id = $1", [cleaning]);
+  check('a session cannot remove the outcome of a closed task', /outcome of a closed task cannot be removed/.test(r7), r7);
+  // an app version from before this change only sends "checked": the database files it as done, by him
+  const umbrella = await idOf(A, 'Sort the photos from the summer'), token = await A.evaluate(() => JSON.parse(localStorage.getItem('gsd.auth')).access_token);
+  const oldApp = await fetch(srv.apiOrigin + '/rest/v1/rpc/gsd_apply', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: srv.ANON, Authorization: 'Bearer ' + token }, body: JSON.stringify({ ops: [{ op: 'update', col: 'tasks', id: umbrella, data: { checked: true, completedAt: nowIso, updatedAt: nowIso } }] }) });
+  check('an older copy of the app that only ticks the box still works: filed as done, by him', oldApp.ok && (await closedLike(A, umbrella, { checked: true, closedAs: 'done', closedBy: 'you' })) && (await closedLike(B, umbrella, { checked: true, closedAs: 'done', closedBy: 'you' })), oldApp.status + ' ' + JSON.stringify((await row1(umbrella)).data));
+  await B.evaluate(() => { location.hash = 'today'; }); await settled(A); await settled(B);
 
   // ---- 9. a server hiccup does not lose a change
   srv.state.fail = { path: 'gsd_apply', status: 503, once: true };
@@ -177,7 +229,13 @@ const settled = (page, ms) => until(page, () => { const s = window.__yk.GSD.stat
   await yk(A, id => window.__yk.A.toggleTask(id), hx.id);
   const n3 = await waitNote(/status: "Done"/);
   files = await readVault();
-  check('finishing the task moves it to the finished list in the vault', !!n3 && /\nUp: \[Finished tasks\]\(DONE\.md\)/.test(n3) && files['GSD list/Tasks/DONE.md'].includes('Offline two, renamed') && !files['GSD list/Tasks/INDEX.md'].includes('Offline two, renamed'));
+  const doneMd = () => files['GSD list/Tasks/DONE.md'] || '', part = (md, name) => { const i = md.indexOf('[' + name + ']'), d = md.indexOf('\n## Done ('), n = md.indexOf('\n## Not needed ('); return i < 0 || d < 0 || n < 0 ? 'missing' : i > n ? 'notneeded' : i > d ? 'done' : 'above'; };
+  check('finishing the task moves it to the closed list in the vault, under Done', !!n3 && /\nclosed_as: done\n/.test(n3) && /\nclosed_by: you\n/.test(n3) && /\nUp: \[Closed tasks\]\(DONE\.md\)/.test(n3) && part(doneMd(), 'Offline two, renamed') === 'done' && !files['GSD list/Tasks/INDEX.md'].includes('Offline two, renamed'), (n3 || 'no note').slice(0, 400) + ' ' + part(doneMd(), 'Offline two, renamed'));
+  await yk(B, id => window.__yk.A.closeTask(id, 'notneeded', 'Plan changed: the shop closed for good'), hx.id);
+  const n4 = await waitNote(/status: "Not needed"/);
+  files = await readVault();
+  check('changed to not needed: the note says why, and the vault lists it under Not needed', !!n4 && /\nclosed_as: notneeded\n/.test(n4) && /\nclosed_why: "Plan changed: the shop closed for good"\n/.test(n4) && /\*\*Status:\*\* Not needed\. \*\*Why:\*\* Plan changed: the shop closed for good\./.test(n4) && /Changed to not needed: Plan changed: the shop closed for good/.test(n4) && part(doneMd(), 'Offline two, renamed') === 'notneeded' && part(doneMd(), 'Renew the gym membership') === 'missing' && part(doneMd(), 'Pick up the dry cleaning') === 'done', (n4 || 'no note').slice(0, 500) + ' ' + part(doneMd(), 'Offline two, renamed'));
+  await settled(B); await until(A, id => window.__yk.S.tasks.get(id).closedAs === 'notneeded', hx.id);
   await B.goto(srv.siteUrl + '#task-' + hx.id); await B.waitForSelector('.detail');
   check('the link in a note opens that task in the app', /Offline two, renamed/.test(await B.locator('.dt-title').innerText()) && !(await B.evaluate(() => location.hash)).includes('task-'));
   check('the task screen shows the story and unfolds the full history', /because the shop is closed/.test(await B.locator('.dt-sec.story').innerText()) && (await B.locator('.dt-sec.story .tl li').count()) === 0);

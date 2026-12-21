@@ -6,7 +6,7 @@ tags: [gsd-list]
 
 # GSD list
 
-A private to-do list in the style of Todoist, with an Eisenhower matrix (a 2x2 "4 blocks" view and a list view), natural-language dates in English and Japanese, and a note in Obsidian for every task. One owner, two builds from one source:
+A private to-do list in the style of Todoist, with an Eisenhower matrix (a 2x2 "4 blocks" view and a list view), natural-language dates in English and Japanese, and a note in Obsidian for every task. A task never just disappears: it is closed as **done** or as **not needed**, and stays readable under Closed. One owner, two builds from one source:
 
 - **The standalone app** (`site/`): installable on a phone and a computer, works without a connection, syncs through a Supabase database. This is the one in daily use.
 - **The Claude page** (`dist/index.html`): the same app as a page inside Claude, with Claude's own storage. It was the first version and is kept as the old copy.
@@ -20,7 +20,7 @@ A private to-do list in the style of Todoist, with an Eisenhower matrix (a 2x2 "
 | `src/05-backend.none.js` | Claude page only: no separate backend |
 | `src/45-story.js` | status, history, story, and the Obsidian notes |
 | `web/` | standalone shell: service worker template, manifest, icons, libraries, `config.json` (database address and public key) |
-| `supabase/schema.sql` | the whole database: one `docs` table, access rules, write and setup functions |
+| `supabase/schema.sql` | the whole database: one `docs` table, access rules, write and setup functions, and the rule for how a task leaves the list |
 | `supabase/import.sql`, `import_done.sql` | the one-time door used to move the data in (it closes by itself when its token expires), and an optional script that removes it |
 | `tools/build.py` | builds `dist/` and `site/` |
 | `test/` | date parser, screens, matrix, database, and an end-to-end run with two devices |
@@ -42,6 +42,14 @@ The tests need Python 3, Node, Playwright with Chromium, and a local PostgreSQL 
 Publishing the standalone app: copy the rebuilt `site/` folder over the `gsd` folder of the repository `taishi-dev/taishi-dev.github.io` and push to `main`. GitHub Pages serves it at `https://taishi-dev.github.io/gsd/` a minute or two later. Devices pick the new version up on their next start and offer a "Reload" button.
 
 Publishing the Claude page: publish `dist/index.html` to the existing artifact, with `dist/README.md` as `README.md`.
+
+## How a task leaves the list
+
+Every closed task says how it left: `closedAs` is `done` or `notneeded`, `closedWhy` is one line (why it was not needed, or what came of it), `closedBy` is `you` or `claude`.
+
+- **In the app:** the checkbox means done. "Not needed" is in the task menu (right-click on a computer, long press on a phone, or the three dots on the task screen), in the message that appears after the checkbox, and in the Status row. It offers ready reasons (Plan changed, Solved itself, Someone else did it, Too late, Duplicate) and a text field, and all of it can be skipped. A repeating task is skipped for this time or stopped for good. Delete asks first, because deleting records nothing.
+- **In the database:** a trigger on `public.docs` holds every other writer (Claude sessions, scheduled tasks) to the same format: no close without `closedAs`, no `notneeded` without a reason, no erasing. The app is never refused. Details for sessions are in the [data guide](docs/DATA.md).
+- **Closed** (the old "Completed" view, same address `#completed`) lists everything that left, with filters for Done and Not needed.
 
 ## Database
 

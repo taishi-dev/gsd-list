@@ -1,4 +1,5 @@
-// Runs the built page against an in-memory database seeded with the real import data.
+// Runs the built page against an in-memory database filled with the made-up list from seed.js.
+// node test/ui.test.js [desktop | phone | dark | close | closephone]   (no word: everything)
 const { chromium, open, shot, nav, check, state, PAGE } = require('./harness');
 const only = process.argv[2] || 'all';
 
@@ -50,9 +51,9 @@ const only = process.argv[2] || 'all';
     await nav(page, 'today');
     const first = page.locator('.card').first(), ft = await first.locator('.t-content').innerText();
     await first.locator('.chk').click(); await page.waitForTimeout(450);
-    check('complete marks checked', await page.evaluate(t => [...window.__col('tasks').values()].some(v => v.content === t && v.checked), ft));
+    check('complete marks checked, as done', await page.evaluate(t => [...window.__col('tasks').values()].some(v => v.content === t && v.checked && v.closedAs === 'done'), ft));
     await page.locator('.toast button', { hasText: 'Undo' }).click(); await page.waitForTimeout(150);
-    check('undo restores', await page.evaluate(t => [...window.__col('tasks').values()].some(v => v.content === t && !v.checked), ft));
+    check('undo restores', await page.evaluate(t => [...window.__col('tasks').values()].some(v => v.content === t && !v.checked && v.closedAs == null), ft));
     await page.evaluate(() => window.__yk.A.toggleTask([...window.__yk.S.tasks.values()].find(v => v.content === 'ストレッチ').id)); await page.waitForTimeout(100);
     check('recurring moves to tomorrow', await page.evaluate(() => { const x = [...window.__col('tasks').values()].find(v => v.content === 'ストレッチ'); return !x.checked && x.due.date === '2026-11-11'; }));
     // detail
@@ -102,6 +103,228 @@ const only = process.argv[2] || 'all';
     await nav(page, 'today'); await shot(page, 'k-today');
     check('no page errors (dark)', errs.length === 0, errs.slice(0, 6).join('\n     '));
     await ctx.close();
+  }
+  if (only === 'all' || only === 'close') {
+    // ---- How a task leaves the list: as done, or as not needed (the reason is optional). It is never just gone.
+    const { ctx, page, errs } = await open(browser, { viewport: { width: 1280, height: 800 } });
+    const T = c => page.evaluate(x => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return t ? JSON.parse(JSON.stringify(t)) : null; }, c);
+    const hist = c => page.evaluate(x => { const k = window.__yk, t = [...k.S.tasks.values()].find(v => v.content === x); return k.timelineOf(t).map(e => e.by + ': ' + e.text); }, c);
+    const ask = c => page.evaluate(x => { const k = window.__yk; k.UI.notNeeded([...k.S.tasks.values()].find(v => v.content === x).id); }, c).then(() => page.waitForSelector('.nn-dlg'));
+    const row = c => page.locator('.task', { hasText: c }).first();
+    const rclick = async c => { await row(c).click({ button: 'right', position: { x: 300, y: 12 } }); await page.waitForSelector('.pop .mi'); };
+    const submit = async () => { await page.locator('.nn-dlg button[type=submit]').click(); await page.waitForTimeout(200); };
+    const undo = async msg => { await page.locator('.toast', { hasText: msg }).last().locator('button', { hasText: 'Undo' }).click(); await page.waitForTimeout(150); };
+    const brief = t => JSON.stringify(t && { checked: t.checked, as: t.closedAs, why: t.closedWhy, by: t.closedBy, at: t.completedAt, due: t.due && t.due.date });
+    const size = () => page.evaluate(() => window.__yk.S.tasks.size);
+    await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+    let t, h;
+
+    // the checkbox means done; its message offers the other outcome
+    await row('Return the library books').locator('.chk').click(); await page.waitForTimeout(450);
+    t = await T('Return the library books');
+    check('checkbox closes the task as done, by you', !!t && t.checked && t.closedAs === 'done' && t.closedBy === 'you' && !!t.completedAt && t.closedWhy == null, brief(t));
+    check('its message offers Undo and Not needed', (await page.locator('.toast').last().locator('button').allInnerTexts()).join('|') === 'Undo|Not needed');
+    await page.locator('.toast button', { hasText: 'Not needed' }).click(); await page.waitForSelector('.nn-dlg');
+    check('the box says the task changes from done to not needed', /changes from done to not needed/.test(await page.locator('.nn-dlg p').first().innerText()));
+    await page.locator('.nn-dlg .chip', { hasText: 'Plan changed' }).click(); await page.locator('#nn-why').fill('taking the train instead'); await submit();
+    t = await T('Return the library books');
+    check('a ready reason plus own words are saved as one line', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Plan changed: taking the train instead' && t.closedBy === 'you', brief(t));
+    h = await hist('Return the library books');
+    check('the history says both steps in words', h.includes('you: Completed') && h.includes('you: Changed to not needed: Plan changed: taking the train instead') && h.filter(x => /Not needed|Completed/.test(x)).length === 1, h.join(' | '));
+    await undo('Changed to not needed');
+    t = await T('Return the library books');
+    check('undo puts it back to done, without the reason', !!t && t.checked && t.closedAs === 'done' && t.closedWhy == null, brief(t));
+
+    // the menu (right-click here, long press on a phone): not needed, no reason given
+    await rclick('Buy a birthday card');
+    check('right-click opens the task menu with both ways to close', (await page.locator('.pop .mlab').allInnerTexts()).includes('Close it as') && (await page.locator('.pop .mi .tx').allInnerTexts()).join('|').includes('Done|Not needed…|Delete') && (await page.locator('.detail').count()) === 0);
+    await page.locator('.pop .mi', { hasText: 'Not needed' }).click(); await page.waitForSelector('.nn-dlg');
+    check('the reason is marked optional, with five ready reasons', /Optional/.test(await page.locator('.nn-dlg .nn-lb').innerText()) && (await page.locator('.nn-dlg .chip').allInnerTexts()).join('|') === 'Plan changed|Solved itself|Someone else did it|Too late|Duplicate');
+    await submit();
+    t = await T('Buy a birthday card');
+    check('not needed without a reason is accepted', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy == null && t.closedBy === 'you' && !!t.completedAt, brief(t));
+    check('it left the Inbox list', (await row('Buy a birthday card').count()) === 0);
+    h = await hist('Buy a birthday card'); check('history: "Not needed"', h.includes('you: Not needed'), h.join(' | '));
+    await undo('Closed as not needed');
+    t = await T('Buy a birthday card');
+    check('undo reopens it and clears the outcome', !!t && !t.checked && t.closedAs == null && t.closedWhy == null && t.closedBy == null && t.completedAt == null && (await row('Buy a birthday card').count()) === 1, brief(t));
+    await ask('Water the plants'); await page.locator('.nn-dlg .chip', { hasText: 'Too late' }).click(); await page.keyboard.press('Escape'); await page.waitForTimeout(120);
+    t = await T('Water the plants');
+    check('Esc closes the box and changes nothing', (await page.locator('.nn-dlg').count()) === 0 && !!t && !t.checked && t.closedAs == null, brief(t));
+
+    // a repeating task: skip this time, or stop for good
+    await ask('Read the Bloomberg market wrap');
+    check('a repeating task offers "Skip this time" (chosen) and "Stop for good"', (await page.locator('.nn-dlg .seg button').allInnerTexts()).join('|') === 'Skip this time|Stop for good' && (await page.locator('.nn-dlg .seg button.on').innerText()) === 'Skip this time' && (await page.locator('.nn-dlg button[type=submit]').innerText()) === 'Skip this time');
+    await page.locator('.nn-dlg .chip', { hasText: 'Too late' }).click(); await submit();
+    t = await T('Read the Bloomberg market wrap');
+    check('skip: it stays open and moves to its next date', !!t && !t.checked && t.closedAs == null && t.due.date === '2026-11-11' && t.due.recurring && !t.lastCompletedAt, brief(t));
+    h = await hist('Read the Bloomberg market wrap'); check('skip: the history says why', h.some(x => /^you: Not needed this time: Too late\. Next: /.test(x)), h.join(' | '));
+    await undo('Skipped this time');
+    t = await T('Read the Bloomberg market wrap'); check('skip: undo moves the date back', !!t && t.due.date === '2026-11-10', brief(t));
+    await ask('Stretch for ten minutes'); await page.locator('.nn-dlg .seg button', { hasText: 'Stop for good' }).click();
+    check('stop for good: the button says what will happen', (await page.locator('.nn-dlg button[type=submit]').innerText()) === 'Mark not needed' && /stops repeating/.test(await page.locator('.nn-dlg .nn-note').innerText()));
+    await page.locator('#nn-why').fill('  doing a yoga class instead  '); await submit();
+    t = await T('Stretch for ten minutes');
+    check('stop for good: closed as not needed, own words trimmed', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'doing a yoga class instead', brief(t));
+
+    // sub-tasks leave with their parent
+    const fam = () => page.evaluate(() => ['Move to the new apartment', 'Book the moving van', 'Pack the kitchen boxes', 'Change the address at the bank'].map(c => { const x = [...window.__yk.S.tasks.values()].find(v => v.content === c); return [x.checked, x.closedAs || '', x.closedWhy || ''].join('/'); }).join(' | '));
+    const moveId = (await T('Move to the new apartment')).id, why = 'Plan changed: staying one more year';
+    await page.evaluate(([id, w]) => window.__yk.A.closeTask(id, 'notneeded', w), [moveId, why]); await page.waitForTimeout(150);
+    check('open sub-tasks close the same way as the parent; one already done stays done', (await fam()) === ['true/notneeded/' + why, 'true/notneeded/' + why, 'true/notneeded/' + why, 'true/done/'].join(' | ') && /3 tasks closed as not needed/.test(await page.locator('.toast').last().innerText()), await fam());
+    await page.evaluate(id => window.__yk.A.closeTask(id, 'done'), moveId); await page.waitForTimeout(150);
+    check('changing the outcome of the parent takes the sub-tasks closed with it along', (await fam()) === 'true/done/ | true/done/ | true/done/ | true/done/', await fam());
+    await undo('Changed to done');
+    check('undo gives each of them its outcome and reason back', (await fam()) === ['true/notneeded/' + why, 'true/notneeded/' + why, 'true/notneeded/' + why, 'true/done/'].join(' | '), await fam());
+
+    // the Closed list
+    await nav(page, 'completed');
+    const want = await page.evaluate(() => { const c = [...window.__yk.S.tasks.values()].filter(x => x.checked), nn = c.filter(x => x.closedAs === 'notneeded').length; return { all: c.length, done: c.length - nn, nn }; });
+    const seen = () => page.evaluate(() => ({ title: document.querySelector('.vh h1').textContent, sub: document.querySelector('.vh .sub').textContent.trim(), seg: [...document.querySelectorAll('.closed-f button')].map(b => [...b.querySelectorAll('span')].map(x => x.textContent).join(' ')).join('|'),
+      on: document.querySelector('.closed-f button.on span').textContent, rows: document.querySelectorAll('.task').length, nn: document.querySelectorAll('.task .chk.nn').length, side: [...document.querySelectorAll('.side .nav .tx')].map(n => n.textContent).includes('Closed') }));
+    let v = await seen();
+    check('Closed list: title, counts and the three filters', v.title === 'Closed' && v.side && v.sub === want.done + ' done · ' + want.nn + ' not needed' && v.seg === 'All ' + want.all + '|Done ' + want.done + '|Not needed ' + want.nn && want.done >= 6 && want.nn >= 5, JSON.stringify(v) + ' ' + JSON.stringify(want));
+    check('Closed list: everything is shown, a cross marks the not-needed ones', v.on === 'All' && v.rows === want.all && v.nn === want.nn, JSON.stringify(v));
+    const line = async c => (await row(c).innerText()).replace(/\s*\n\s*/g, ' / ');
+    check('a not-needed row says why and who closed it', /Why: Plan changed: the visit was cancelled/.test(await line('Book the campus tour for visitors')) && /Not needed · .* · by Claude/.test(await line('Book the campus tour for visitors')), await line('Book the campus tour for visitors'));
+    check('a done row says the result', /Result: Bought the used copy at the campus store/.test(await line('Buy the textbook')) && /Done · .* · by Claude/.test(await line('Buy the textbook')), await line('Buy the textbook'));
+    check('a task closed before this format reads as done', /Done · /.test(await line('Old task from before the outcome was recorded')) && (await row('Old task from before the outcome was recorded').locator('.chk.nn').count()) === 0, await line('Old task from before the outcome was recorded'));
+    await page.locator('.closed-f button', { hasText: 'Not needed' }).click(); await page.waitForTimeout(120); v = await seen();
+    check('filter "Not needed" shows only those', v.on === 'Not needed' && v.rows === want.nn && v.nn === want.nn, JSON.stringify(v));
+    await page.locator('.closed-f button', { hasText: 'Done' }).click(); await page.waitForTimeout(120); v = await seen();
+    check('filter "Done" shows only those', v.on === 'Done' && v.rows === want.done && v.nn === 0, JSON.stringify(v));
+    await page.locator('.closed-f button', { hasText: 'Not needed' }).click(); await nav(page, 'inbox'); await nav(page, 'completed'); v = await seen();
+    check('the filter choice is remembered', v.on === 'Not needed' && v.rows === want.nn, JSON.stringify(v));
+    h = await hist('Book the campus tour for visitors');
+    check('history: a task Claude closed keeps one closing entry (Claude\'s own)', h.filter(x => /Not needed|Completed/.test(x)).join(' | ') === 'claude: Not needed: the visit was cancelled, so there is no tour to book.', h.join(' | '));
+    h = await hist('Reply to the survey'); check('history: closed without a log entry still shows how it was closed', h.includes('you: Not needed: Too late'), h.join(' | '));
+    h = await hist('Old task from before the outcome was recorded'); check('history: an old closed task shows "Completed"', h.includes('app: Completed'), h.join(' | '));
+
+    // the task screen of a closed task
+    await row('Book the campus tour for visitors').click(); await page.waitForSelector('.detail'); await page.waitForTimeout(120);
+    const box = (await page.locator('.dt-out').innerText()).replace(/\s*\n\s*/g, ' / ');
+    check('the task screen says how it left the list, by whom and why', /Not needed · .* · closed by Claude/.test(box) && /Why: Plan changed: the visit was cancelled/.test(box) && (await page.locator('#dt-status .tx').innerText()) === 'Not needed', box);
+    const stat = async label => { await page.locator('#dt-status').click(); await page.waitForSelector('.pop .mi'); if (label) { await page.locator('.pop .mi').filter({ hasText: label }).click(); await page.waitForTimeout(150); } };
+    await stat();
+    check('a closed task can change its outcome or be reopened', (await page.locator('.pop .mi .tx').allInnerTexts()).join('|') === 'Done|Not needed: change the reason…|Reopen');
+    await page.locator('.pop .mi', { hasText: 'change the reason' }).click(); await page.waitForSelector('.nn-dlg');
+    check('editing the reason starts from the saved one', (await page.locator('.nn-dlg h2').innerText()) === 'Why it was not needed' && (await page.locator('.nn-dlg .chip.on').innerText()) === 'Plan changed' && (await page.locator('#nn-why').inputValue()) === 'the visit was cancelled' && (await page.locator('.nn-dlg button[type=submit]').innerText()) === 'Save');
+    await page.locator('.nn-dlg .chip', { hasText: 'Solved itself' }).click(); await page.locator('#nn-why').fill('they came by themselves'); await submit();
+    t = await T('Book the campus tour for visitors');
+    check('the new reason is saved; the outcome and who closed it stay', !!t && t.closedAs === 'notneeded' && t.closedWhy === 'Solved itself: they came by themselves' && t.closedBy === 'claude', brief(t));
+    h = await hist('Book the campus tour for visitors'); check('history: the changed reason', h.includes('you: Reason: Solved itself: they came by themselves'), h.join(' | '));
+    await stat(/^\s*Done\s*$/);
+    t = await T('Book the campus tour for visitors');
+    check('changed to done: the old reason is dropped, and it was you who changed it', !!t && t.checked && t.closedAs === 'done' && t.closedWhy == null && t.closedBy === 'you', brief(t));
+    check('the task screen follows', /^Done · /.test((await page.locator('.dt-out').innerText()).trim()) && (await page.locator('#dt-status .tx').innerText()) === 'Done');
+    await stat('Reopen');
+    t = await T('Book the campus tour for visitors');
+    check('reopen clears the outcome', !!t && !t.checked && t.closedAs == null && t.closedWhy == null && t.closedBy == null && t.completedAt == null && (await page.locator('.dt-out').count()) === 0 && /Not started|Ongoing|Waiting/.test(await page.locator('#dt-status .tx').innerText()), brief(t));
+    await stat();
+    check('an open task has its statuses plus both ways to close', (await page.locator('.pop .mi .tx').allInnerTexts()).join('|') === 'Automatic|Not started|Ongoing|Waiting|Done|Not needed…');
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForTimeout(120);
+    await row('Reply to the survey').locator('.chk').click(); await page.waitForTimeout(200);
+    t = await T('Reply to the survey');
+    check('the cross in the Closed list reopens a not-needed task', !!t && !t.checked && t.closedAs == null, brief(t));
+
+    // deleting is not closing: it asks first
+    await nav(page, 'inbox'); const n0 = await size();
+    await rclick('Clean the desk'); await page.locator('.pop .mi', { hasText: 'Delete' }).click(); await page.waitForSelector('.dlg[role=alertdialog]');
+    const dl = (await page.locator('.dlg[role=alertdialog]').innerText()).replace(/\s*\n\s*/g, ' / ');
+    check('Delete asks first and points to closing instead', /Delete this task\?/.test(dl) && /added by mistake/.test(dl) && /stays under Closed/.test(dl) && (await page.locator('.dlg[role=alertdialog] button').allInnerTexts()).join('|') === 'Cancel|Not needed…|Delete', dl);
+    await page.locator('.dlg[role=alertdialog] button', { hasText: 'Cancel' }).click(); await page.waitForTimeout(100);
+    check('Cancel keeps the task', (await size()) === n0 && !!(await T('Clean the desk')) && !(await T('Clean the desk')).checked);
+    await rclick('Clean the desk'); await page.locator('.pop .mi', { hasText: 'Delete' }).click(); await page.locator('.dlg[role=alertdialog] button', { hasText: 'Not needed' }).click(); await page.waitForSelector('.nn-dlg');
+    await page.locator('.nn-dlg .chip', { hasText: 'Duplicate' }).click(); await submit();
+    t = await T('Clean the desk');
+    check('"Not needed…" in that box closes the task instead of deleting it', (await size()) === n0 && !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Duplicate', brief(t));
+    await rclick('Charge the camera batteries'); await page.locator('.pop .mi', { hasText: 'Delete' }).click(); await page.locator('.dlg[role=alertdialog] button', { hasText: /^Delete$/ }).click(); await page.waitForTimeout(150);
+    check('Delete still deletes', (await size()) === n0 - 1 && !(await T('Charge the camera batteries')));
+    await undo('Task deleted');
+    check('and its undo brings the task back', (await size()) === n0 && !!(await T('Charge the camera batteries')));
+
+    // the notes for Obsidian
+    const notes = await page.evaluate(() => { const k = window.__yk, f = c => [...k.S.tasks.values()].find(x => x.content === c), files = k.vaultFiles();
+      return { nn: k.noteOf(f('Clean the desk')), done: k.noteOf(f('Buy the textbook')), old: k.noteOf(f('Old task from before the outcome was recorded')), open: k.noteOf(f('Water the plants')), DONE: files['Tasks/DONE.md'], INDEX: files['INDEX.md'], OPEN: files['Tasks/INDEX.md'] }; });
+    const head = n => n.split('\n---\n')[0];
+    check('note of a not-needed task: status, outcome, reason, who', /\nstatus: "Not needed"\n/.test(notes.nn) && /\ntags: \[gsd-list, gsd-not-needed\]\n/.test(notes.nn) && /\nclosed: 2026-11-10\n/.test(notes.nn) && /\nclosed_as: notneeded\n/.test(notes.nn) && /\nclosed_why: "Duplicate"\n/.test(notes.nn) && /\nclosed_by: you\n/.test(notes.nn)
+      && /\n\*\*Status:\*\* Not needed\. \*\*Why:\*\* Duplicate\. /.test(notes.nn) && /\nUp: \[Closed tasks\]\(DONE\.md\)\n/.test(notes.nn) && /- Closed as not needed on .*: Duplicate\./.test(notes.nn), notes.nn.slice(0, 700));
+    check('note of a done task: the result and who closed it', /\nstatus: "Done"\n/.test(notes.done) && /\nclosed_as: done\n/.test(notes.done) && /\nclosed_why: "Bought the used copy at the campus store"\n/.test(notes.done) && /\nclosed_by: claude\n/.test(notes.done) && /\*\*Status:\*\* Done\. \*\*Result:\*\* Bought the used copy at the campus store\. /.test(notes.done) && /- Completed on .* by Claude: Bought the used copy at the campus store\./.test(notes.done), notes.done.slice(0, 700));
+    check('note of a task closed before this format: done, no outcome fields', /\nstatus: "Done"\n/.test(notes.old) && /\nclosed: \d{4}-\d\d-\d\d\n/.test(notes.old) && !/closed_as|closed_why|closed_by/.test(notes.old), notes.old.slice(0, 500));
+    check('note of an open task has no closing fields', !/\nclosed/.test(head(notes.open)) && /\nUp: \[Open tasks\]\(INDEX\.md\)\n/.test(notes.open), head(notes.open));
+    const iNn = notes.DONE.indexOf('\n## Not needed ('), iDone = notes.DONE.indexOf('\n## Done (');
+    check('the list of closed tasks in the vault has a Done part and a Not needed part', /\n# Closed tasks\n/.test(notes.DONE) && iDone > 0 && iNn > iDone && notes.DONE.indexOf('[Clean the desk]') > iNn && notes.DONE.indexOf('[Buy the textbook]') > iDone && notes.DONE.indexOf('[Buy the textbook]') < iNn
+      && /\[Clean the desk\]\([^)]*\): not needed [^.]*\. Why: Duplicate\n/.test(notes.DONE) && /\[Buy the textbook\]\([^)]*\): done [^.]*, closed by Claude\. Result: Bought the used copy at the campus store\n/.test(notes.DONE) && /\d+ closed: \d+ done, \d+ not needed\./.test(notes.DONE), notes.DONE.slice(0, 1200));
+    check('the index notes name the list "Closed tasks"', /\[Closed tasks\]\(Tasks\/DONE\.md\): everything that left the list, as done or as not needed/.test(notes.INDEX) && /Related: \[Closed tasks\]\(DONE\.md\)/.test(notes.OPEN) && !/Clean the desk/.test(notes.OPEN));
+
+    // a copy of a closed task starts open
+    const dupId = await page.evaluate(() => { const k = window.__yk; return k.A.duplicateTask([...k.S.tasks.values()].find(x => x.content === 'Buy the textbook').id); }); await page.waitForTimeout(120);
+    const dup = await page.evaluate(id => JSON.parse(JSON.stringify(window.__yk.S.tasks.get(id) || null)), dupId);
+    check('a copy of a closed task starts open, with no outcome', !!dup && !dup.checked && !('closedAs' in dup) && !('closedWhy' in dup) && !('closedBy' in dup) && !dup.completedAt, JSON.stringify(dup));
+    await page.keyboard.press('/'); await page.waitForSelector('.find input'); await page.waitForTimeout(80);
+    check('search offers "Go to Closed"', (await page.locator('.find-l .mi').allInnerTexts()).some(x => /Go to Closed/.test(x))); await page.keyboard.press('Escape');
+    check('no page errors (closing)', errs.length === 0, errs.slice(0, 6).join('\n     '));
+    await ctx.close();
+  }
+  if (only === 'all' || only === 'closephone') {
+    // ---- The same on a phone, down to a very small one: reachable by touch, and nothing cut off.
+    for (const [w, hgt] of [[412, 915], [360, 640]]) {
+      const { ctx, page, errs } = await open(browser, { viewport: { width: w, height: hgt }, isMobile: true, hasTouch: true });
+      const T = c => page.evaluate(x => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return t ? JSON.parse(JSON.stringify(t)) : null; }, c);
+      const brief = t => JSON.stringify(t && { checked: t.checked, as: t.closedAs, why: t.closedWhy, by: t.closedBy });
+      const fits = sel => page.evaluate(s => { const e = [...document.querySelectorAll(s)].pop(); if (!e) return { ok: false, why: 'missing ' + s }; const r = e.getBoundingClientRect(), kids = [...e.querySelectorAll('button, input')].map(k => k.getBoundingClientRect());
+        return { ok: r.left >= 0 && r.right <= innerWidth + 0.5 && r.top >= 0 && r.bottom <= innerHeight + 0.5 && kids.every(k => k.left >= r.left - 0.5 && k.right <= r.right + 0.5 && k.bottom <= r.bottom + 0.5) && document.documentElement.scrollWidth <= innerWidth, box: [r.left, r.top, r.right, r.bottom].map(Math.round).join(','), vw: innerWidth, vh: innerHeight, sw: document.documentElement.scrollWidth }; }, sel);
+      const P = 'phone ' + w + 'x' + hgt + ': ';
+      await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+      let t, f;
+      // long press on a task (the browser reports it as a context-menu event)
+      await page.locator('.task', { hasText: 'Return the library books' }).first().dispatchEvent('contextmenu'); await page.waitForSelector('.pop.sheet .mi'); await page.waitForTimeout(250);
+      f = await fits('.pop.sheet');
+      check(P + 'a long press opens the menu as a sheet that fits the screen', f.ok && (await page.locator('.pop .mi .tx').allInnerTexts()).join('|').includes('Done|Not needed…|Delete') && (await page.locator('.detail').count()) === 0, JSON.stringify(f));
+      await page.locator('.pop .mi', { hasText: 'Not needed' }).tap(); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150);
+      f = await fits('.nn-dlg');
+      const chipH = await page.evaluate(() => Math.min(...[...document.querySelectorAll('.nn-dlg .chip')].map(c => c.getBoundingClientRect().height)));
+      check(P + 'the Not needed box fits, with reasons big enough to tap', f.ok && chipH >= 32 && (await page.evaluate(() => document.activeElement && document.activeElement.id)) !== 'nn-why', JSON.stringify(f) + ' chip ' + chipH);
+      await page.locator('.nn-dlg .chip', { hasText: 'Someone else did it' }).tap(); await page.locator('.nn-dlg button[type=submit]').tap(); await page.waitForTimeout(200);
+      t = await T('Return the library books');
+      check(P + 'one tap on a reason, one on the button: closed as not needed', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Someone else did it', brief(t));
+      // the checkbox, then "Not needed" in its message
+      await page.locator('.task', { hasText: 'Buy a birthday card' }).first().locator('.chk').tap(); await page.waitForTimeout(450);
+      f = await fits('.toast');
+      check(P + 'the message after the checkbox fits and offers both', f.ok && (await page.locator('.toast').last().locator('button').allInnerTexts()).join('|') === 'Undo|Not needed', JSON.stringify(f));
+      await page.locator('.toast').last().locator('button', { hasText: 'Not needed' }).tap(); await page.waitForSelector('.nn-dlg'); await page.locator('.nn-dlg .chip', { hasText: 'Too late' }).tap(); await page.locator('.nn-dlg button[type=submit]').tap(); await page.waitForTimeout(200);
+      t = await T('Buy a birthday card');
+      check(P + 'done by mistake becomes not needed from that message', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Too late', brief(t));
+      // the tallest version of the box: a repeating task, with a long name
+      await page.evaluate(() => { const k = window.__yk, x = [...k.S.tasks.values()].find(v => v.content === 'Read the Bloomberg market wrap'); k.A.updateTask(x.id, { content: 'Read the Bloomberg market wrap and write three lines about what moved the yen and why it matters today' }); k.UI.notNeeded(x.id); });
+      await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150); f = await fits('.nn-dlg');
+      check(P + 'the box for a repeating task with a long name still fits', f.ok, JSON.stringify(f));
+      await page.locator('.nn-dlg button', { hasText: 'Cancel' }).tap(); await page.waitForTimeout(100);
+      // the task screen: status row
+      await page.locator('.task', { hasText: 'Water the plants' }).first().tap(); await page.waitForSelector('.detail'); await page.locator('#dt-status').scrollIntoViewIfNeeded(); await page.locator('#dt-status').tap(); await page.waitForSelector('.pop.sheet .mi'); await page.waitForTimeout(250);
+      f = await fits('.pop.sheet');
+      check(P + 'the status row offers both ways to close, in a sheet that fits', f.ok && (await page.locator('.pop .mi .tx').allInnerTexts()).join('|') === 'Automatic|Not started|Ongoing|Waiting|Done|Not needed…', JSON.stringify(f));
+      await page.locator('.pop .mi', { hasText: 'Not needed' }).tap(); await page.waitForSelector('.nn-dlg'); await page.locator('.nn-dlg button[type=submit]').tap(); await page.waitForTimeout(250);
+      t = await T('Water the plants');
+      check(P + 'the task screen shows the outcome at the top', !!t && t.closedAs === 'notneeded' && /^Not needed · /.test((await page.locator('.dt-out').innerText()).trim()), brief(t));
+      // delete asks, with three buttons that stay inside the box
+      await page.locator('.detail .ibtn[aria-label="More actions"]').tap(); await page.waitForSelector('.pop.sheet .mi'); await page.locator('.pop .mi', { hasText: 'Delete' }).tap(); await page.waitForSelector('.dlg[role=alertdialog]'); await page.waitForTimeout(150);
+      f = await fits('.dlg[role=alertdialog]');
+      check(P + 'the delete question fits (a closed task is only offered Cancel or Delete)', f.ok && (await page.locator('.dlg[role=alertdialog] button').allInnerTexts()).join('|') === 'Cancel|Delete', JSON.stringify(f));
+      await page.locator('.dlg[role=alertdialog] button', { hasText: 'Cancel' }).tap(); await page.locator('.detail [aria-label="Close"]').tap(); await page.waitForTimeout(150);
+      await page.evaluate(() => { const k = window.__yk; k.UI.openTask([...k.S.tasks.values()].find(v => v.content === 'Top up the transit card').id); }); await page.waitForSelector('.detail');
+      await page.locator('.detail .ibtn[aria-label="More actions"]').tap(); await page.waitForSelector('.pop.sheet .mi'); await page.locator('.pop .mi', { hasText: 'Delete' }).tap(); await page.waitForSelector('.dlg[role=alertdialog]'); await page.waitForTimeout(150);
+      f = await fits('.dlg[role=alertdialog]');
+      check(P + 'the delete question of an open task fits with its three buttons', f.ok && (await page.locator('.dlg[role=alertdialog] button').allInnerTexts()).join('|') === 'Cancel|Not needed…|Delete', JSON.stringify(f));
+      await page.locator('.dlg[role=alertdialog] button', { hasText: 'Cancel' }).tap(); await page.locator('.detail [aria-label="Close"]').tap(); await page.waitForTimeout(150);
+      // the Closed list
+      await nav(page, 'completed'); await page.waitForTimeout(150);
+      const over = await page.evaluate(() => { const s = document.querySelector('.closed-f').getBoundingClientRect(); return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, vw: document.querySelector('.view').scrollWidth, vc: document.querySelector('.view').clientWidth, right: Math.round(s.right), rows: document.querySelectorAll('.task').length }; });
+      check(P + 'the Closed list has no sideways overflow and its filter fits', over.sw <= over.cw && over.vw <= over.vc && over.right <= w && over.rows >= 8, JSON.stringify(over));
+      await shot(page, 'close-phone-' + w);
+      check(P + 'no page errors', errs.length === 0, errs.slice(0, 6).join('\n     '));
+      await ctx.close();
+    }
   }
   await browser.close();
   console.log(state.failed ? state.failed + ' check(s) FAILED' : 'all checks passed');

@@ -5,7 +5,7 @@ const { buildSeed } = require('./seed');
 // Screenshots and other test output. Set GSD_TEST_OUT to put them somewhere else.
 const SP = process.env.GSD_TEST_OUT || path.join(__dirname, '..', '.test-out');
 const SHOTS = path.join(SP, 'shots'); fs.mkdirSync(SHOTS, { recursive: true });
-const seed = JSON.stringify(buildSeed({ today: '2026-11-10', legacy: true }));
+const seed = JSON.stringify(buildSeed({ today: '2026-11-10', ownerOnly: true }));
 const lib = fs.readFileSync(path.join(__dirname, '../web/lib/preact-htm.js'), 'utf8');
 const PAGE = 'file://' + path.join(__dirname, '../dist/preview.html');
 
@@ -45,7 +45,8 @@ async function open(browser, opts) {
 const shot = (page, name) => page.screenshot({ path: path.join(SHOTS, name + '.png') });
 const nav = async (page, hash, sel) => { await page.evaluate(h => { location.hash = h; }, hash); await page.waitForSelector(sel || '.vh h1, .mx-bar h1'); await page.waitForTimeout(120); };
 const state = { failed: 0 };
-const check = (label, ok, extra) => { if (!ok) state.failed++; console.log((ok ? 'ok   ' : 'FAIL ') + label + (extra ? '  ' + extra : '')); };
+// Prints one line per check. The detail is shown when the check fails, or when it is short enough to read at a glance.
+const check = (label, ok, extra) => { if (!ok) state.failed++; extra = extra == null ? '' : String(extra); console.log((ok ? 'ok   ' : 'FAIL ') + label + (extra && (!ok || extra.length <= 140) ? '  ' + extra : '')); };
 
 
 module.exports = { chromium, open, shot, nav, check, state, PAGE, SHOTS, SP, mock, lib };

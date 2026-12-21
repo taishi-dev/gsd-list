@@ -9,8 +9,13 @@ create extension pgcrypto with schema extensions;
 grant usage on schema auth, extensions, public to anon, authenticated, service_role, supabase_auth_admin;
 alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
+-- Written the way a Supabase project defines it. The nullif matters: on a connection that carried a signed-in request
+-- before, an unset claim reads as '' and not as null, and '' is not valid JSON.
 create function auth.uid() returns uuid language sql stable as $$
-  select nullif(current_setting('request.jwt.claims', true)::json ->> 'sub', '')::uuid
+  select coalesce(
+    nullif(current_setting('request.jwt.claim.sub', true), ''),
+    (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')
+  )::uuid
 $$;
 create table auth.users (
   instance_id uuid, id uuid primary key, aud varchar(255), role varchar(255), email varchar(255),

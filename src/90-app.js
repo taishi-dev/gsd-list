@@ -2,7 +2,30 @@
 function ConfirmDialog({ o, close }) {
   return html`<div class="scrim" style="z-index:250" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><div class="dlg" role="alertdialog" aria-label=${o.title}>
     <h2>${o.title}</h2><p>${o.text}</p>
-    <div class="row"><button class="btn sec" onClick=${close}>Cancel</button><button class=${cx('btn pri')} onClick=${() => { close(); o.onOk(); }}>${o.ok || 'OK'}</button></div></div></div>`;
+    <div class="row"><button class="btn sec" onClick=${close}>Cancel</button>${o.alt ? html`<button class="btn sec" onClick=${() => { close(); o.alt.fn(); }}>${o.alt.label}</button>` : null}<button class=${cx('btn pri')} onClick=${() => { close(); o.onOk(); }}>${o.ok || 'OK'}</button></div></div></div>`;
+}
+/** "Not needed": the task leaves the list without being done. The reason is optional: one tap on a ready one, a few words, or nothing.
+    A repeating task is skipped for this time unless he stops it for good. On a task already closed as not needed it edits the reason. */
+function NotNeededDialog({ id, close }) {
+  const t = S.tasks.get(id), edit = !!t && t.closedAs === 'notneeded' && t.checked, cur = edit ? closedWhy(t) : '';
+  const c0 = CLOSE_REASONS.find(r => cur === r || cur.startsWith(r + ': ')) || '';
+  const [chip, setChip] = useState(c0), [txt, setTxt] = useState(c0 ? cur.slice(c0.length + 2) : cur), [once, setOnce] = useState(true), ref = useFocus();
+  useEffect(() => { if (!t) close(); }, [!t]);
+  if (!t) return null;
+  const rec = !t.checked && !!(t.due && t.due.recurring && t.due.string), why = [chip, txt.trim()].filter(Boolean).join(': ');
+  const submit = e => { e.preventDefault(); close(); if (!(rec && once && A.nextRound(id, 'skip', why))) A.closeTask(id, 'notneeded', why); };
+  return html`<div class="scrim" style="z-index:250" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><form class="dlg nn-dlg" role="dialog" aria-label="Not needed" onSubmit=${submit}>
+    <h2>${edit ? 'Why it was not needed' : 'Not needed'}</h2>
+    <p><b>${clip(plainText(titleOf(t)) || 'This task', 90)}</b>${edit ? '' : t.checked ? ' changes from done to not needed.' : rec ? ' repeats (' + t.due.string + ').' : ' leaves the list without being done. It stays under Closed, marked as not needed.'}</p>
+    ${rec ? html`<div class="seg" role="group" aria-label="How long">
+        <button type="button" class=${cx(once && 'on')} aria-pressed=${once ? 'true' : 'false'} onClick=${() => setOnce(true)}>Skip this time</button>
+        <button type="button" class=${cx(!once && 'on')} aria-pressed=${once ? 'false' : 'true'} onClick=${() => setOnce(false)}>Stop for good</button></div>
+      <p class="nn-note">${once ? 'It moves to its next date and keeps repeating.' : 'It stops repeating and stays under Closed, marked as not needed.'}</p>` : null}
+    <div class="nn-lb">Why? <span>Optional</span></div>
+    <div class="chips">${CLOSE_REASONS.map(r => html`<button type="button" key=${r} class=${cx('chip', chip === r && 'on')} aria-pressed=${chip === r ? 'true' : 'false'} onClick=${() => setChip(chip === r ? '' : r)}>${r}</button>`)}</div>
+    <input ref=${ref} id="nn-why" class="fld" value=${txt} maxlength="200" autocomplete="off" aria-label="Reason in your own words" placeholder=${chip ? 'Add a few words' : 'Or say it in your own words'} onInput=${e => setTxt(e.target.value)}/>
+    <div class="row" style="margin-top:16px"><button type="button" class="btn sec" onClick=${close}>Cancel</button><button type="submit" class="btn pri">${edit ? 'Save' : rec && once ? 'Skip this time' : 'Mark not needed'}</button></div>
+  </form></div>`;
 }
 function FormDialog({ f, close }) {
   const [v, setV] = useState({ ...f.initial }), ref = useFocus();
@@ -24,7 +47,7 @@ function SearchModal({ close }) {
   const [q, setQ] = useState(''), [idx, setIdx] = useState(0), ref = useRef(null), I = ix();
   useEffect(() => { if (ref.current) ref.current.focus(); }, []);
   const f = q.trim().toLowerCase(), items = [];
-  const navs = [['Inbox', 'inbox', 'inbox'], ['Today', 'today', 'cal'], ['Upcoming', 'upcoming', 'upcoming'], ['Matrix', 'matrix', 'matrix'], ['Filters & Labels', 'filters-labels', 'filters'], ['Completed', 'completed', 'done']];
+  const navs = [['Inbox', 'inbox', 'inbox'], ['Today', 'today', 'cal'], ['Upcoming', 'upcoming', 'upcoming'], ['Matrix', 'matrix', 'matrix'], ['Filters & Labels', 'filters-labels', 'filters'], ['Closed', 'completed', 'done']];
   if (!f) {
     navs.forEach(([l, v, ic]) => items.push({ icon: html`<${Ic} n=${ic} s=${18}/>`, label: 'Go to ' + l, fn: () => go(v) }));
     I.projects.forEach(p => items.push({ icon: html`<${Hash} color=${p.color} s=${18}/>`, label: p.name, fn: () => go('project', p.id) }));
@@ -201,14 +224,14 @@ function App() {
   useStore();
   const [route, setRoute] = useState(parseHash()), [sideOpen, setSideOpen] = useState(() => ls.get('side', true)), [drawer, setDrawer] = useState(false);
   const [pops, setPops] = useState([]), [toasts, setToasts] = useState([]);
-  const [qa, setQa] = useState(null), [detail, setDetail] = useState(null), [find, setFind] = useState(false), [prefs, setPrefs] = useState(null), [dlg, setDlg] = useState(null), [form, setForm] = useState(null);
-  const live = useRef({}); live.current = { pops, qa, detail, find, prefs, dlg, form, drawer, sideOpen, route };
+  const [qa, setQa] = useState(null), [detail, setDetail] = useState(null), [find, setFind] = useState(false), [prefs, setPrefs] = useState(null), [dlg, setDlg] = useState(null), [form, setForm] = useState(null), [nn, setNn] = useState(null);
+  const live = useRef({}); live.current = { pops, qa, detail, find, prefs, dlg, form, nn, drawer, sideOpen, route };
   UI.pop = (anchor, renderFn, opts) => {
     const r = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor || { left: 80, right: 80, top: 80, bottom: 80 };
     setPops(p => [...p, { id: uid(), rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, render: renderFn, opts: opts || {} }]);
   };
-  UI.toast = (msg, fn, label) => { const id = uid(); setToasts(t => [...t.slice(-2), { id, msg, fn, label }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
-  UI.openTask = id => setDetail(id); UI.quickAdd = d => setQa(d || {}); UI.confirm = o => setDlg(o); UI.form = f => setForm(f);
+  UI.toast = (msg, fn, label, more) => { const id = uid(); setToasts(t => [...t.slice(-2), { id, msg, fn, label, more }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
+  UI.openTask = id => setDetail(id); UI.quickAdd = d => setQa(d || {}); UI.confirm = o => setDlg(o); UI.form = f => setForm(f); UI.notNeeded = id => setNn(id);
   UI.settings = sec => setPrefs(sec || 'general'); UI.search = () => setFind(true); UI.closeSide = () => setDrawer(false);
   const toggleSide = () => { if (isPhone()) setDrawer(d => !d); else setSideOpen(o => { ls.set('side', !o); return !o; }); };
   useEffect(() => {
@@ -217,13 +240,13 @@ function App() {
     const onKey = e => {
       const s = live.current;
       if (e.key === 'Escape') {
-        if (s.pops.length) setPops(p => p.slice(0, -1)); else if (s.dlg) setDlg(null); else if (s.form) setForm(null); else if (s.find) setFind(false);
+        if (s.pops.length) setPops(p => p.slice(0, -1)); else if (s.dlg) setDlg(null); else if (s.nn) setNn(null); else if (s.form) setForm(null); else if (s.find) setFind(false);
         else if (s.qa) setQa(null); else if (s.prefs) setPrefs(null); else if (s.detail) setDetail(null); else if (s.drawer) setDrawer(false);
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setFind(true); return; }
       const el = e.target, typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
-      if (typing || e.metaKey || e.ctrlKey || e.altKey || s.qa || s.find || s.prefs || s.dlg || s.form || s.pops.length) return;
+      if (typing || e.metaKey || e.ctrlKey || e.altKey || s.qa || s.find || s.prefs || s.dlg || s.form || s.nn || s.pops.length) return;
       const k = e.key.toLowerCase();
       if (Date.now() - gAt < 1200) { gAt = 0; const to = { i: 'inbox', t: 'today', u: 'upcoming', x: 'matrix', c: 'completed', f: 'filters-labels' }[k]; if (to) { e.preventDefault(); setDetail(null); go(to); } return; }
       if (k === 'g') { gAt = Date.now(); return; }
@@ -258,7 +281,7 @@ function App() {
   else if (route.view === 'upcoming') view = html`<${UpcomingView} ...${vp}/>`;
   else if (route.view === 'matrix') view = html`<${MatrixView} ...${vp}/>`;
   else if (route.view === 'filters-labels') view = html`<${FiltersLabelsView} ...${vp}/>`;
-  else if (route.view === 'completed') view = html`<${CompletedView} ...${vp}/>`;
+  else if (route.view === 'completed') view = html`<${ClosedView} ...${vp}/>`;
   else if (route.view === 'label') { const l = S.labels.get(route.id); view = html`<${TaskListView} title=${l ? l.name : 'Label'} tasks=${l ? ix().active.filter(t => (t.labels || []).includes(l.name)) : []} defaults=${l ? { labels: [l.name] } : null} ...${vp}/>`; }
   else if (route.view === 'filter') {
     const f = S.filters.get(route.id), fn = f ? filterFn(f.query) : null;
@@ -286,15 +309,17 @@ function App() {
     ${find ? html`<${SearchModal} close=${() => setFind(false)}/>` : null}
     ${prefs ? html`<${SettingsModal} section=${prefs} close=${() => setPrefs(null)}/>` : null}
     ${form ? html`<${FormDialog} f=${form} close=${() => setForm(null)}/>` : null}
+    ${nn ? html`<${NotNeededDialog} key=${nn} id=${nn} close=${() => setNn(null)}/>` : null}
     ${dlg ? html`<${ConfirmDialog} o=${dlg} close=${() => setDlg(null)}/>` : null}
     ${pops.map(p => html`<${PopView} key=${p.id} p=${p} close=${() => setPops(x => x.filter(y => y.id !== p.id))}/>`)}
     <div class="toastbox" role="status" aria-live="polite">${toasts.map(t => html`<div class="toast" key=${t.id}><span>${t.msg}</span>
-      ${t.fn ? html`<button onClick=${() => { t.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.label || 'Undo'}</button>` : null}</div>`)}</div>
+      ${t.fn ? html`<button onClick=${() => { t.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.label || 'Undo'}</button>` : null}
+      ${t.more ? html`<button onClick=${() => { t.more.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.more.label}</button>` : null}</div>`)}</div>
   </div>`;
 }
 
 window.__yk_place = matrixPlace;
-window.__yk = { S, A, DateNL, go, eisOf, parseQuick, GSD, Vault, noteOf, vaultFiles, statusOf, timelineOf, outlineOf };
+window.__yk = { S, A, DateNL, go, eisOf, parseQuick, GSD, Vault, noteOf, vaultFiles, statusOf, timelineOf, outlineOf, closedAs, UI };
 takeTaskHash();
 if (GSD) {
   // Standalone app: wait for the sign-in, then run on the synced local database.

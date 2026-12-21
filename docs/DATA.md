@@ -19,12 +19,16 @@ Use the Supabase connector (`execute_sql` with `project_id` `wwzrgrxdhcjkrobkrxi
 | `col` | collection: `tasks`, `projects`, `sections`, `labels`, `filters`, `meta` |
 | `id` | document id (for a task that came from Todoist, the Todoist task id) |
 | `data` | the document, as JSON |
-| `deleted` | true for a document he deleted (kept as a tombstone, hidden in the app) |
+| `deleted` | true for a document he erased in the app (kept as a tombstone, hidden in the app). A session never sets it |
 | `updated_at` | set by the database on every write |
 
 ```sql
 -- read every open task
 select id, data from public.docs where col = 'tasks' and not deleted and coalesce((data ->> 'checked')::boolean, false) = false;
+
+-- read what left the list lately, and how: done or not needed, by whom, and the line that says why
+select id, data ->> 'content' as task, coalesce(data ->> 'closedAs', 'not recorded') as closed_as, data ->> 'closedWhy' as why, data ->> 'closedBy' as closed_by, data ->> 'completedAt' as closed_at
+from public.docs where col = 'tasks' and not deleted and coalesce((data ->> 'checked')::boolean, false) order by data ->> 'completedAt' desc limit 30;
 
 -- change some fields of one task (merge, never replace the whole document)
 update public.docs set data = public.gsd_jsonb_merge(data, '{"status": "doing"}'::jsonb) where col = 'tasks' and id = '<id>' and not deleted;
@@ -43,16 +47,64 @@ on conflict (col, id) do update set data = public.gsd_jsonb_merge(public.docs.da
 Rules:
 
 1. Read before you write. Merge with `gsd_jsonb_merge` (objects merge key by key, arrays and plain values replace). Never write `data = '{...}'` on an existing row.
-2. Never delete rows, never set `deleted`, never uncheck a task he completed.
+2. A task leaves the list in one way only: you close it and say whether it is **done** or **not needed** (next section). Never delete a task row and never set `deleted`: the database refuses both. Never reopen a task he closed unless he asks.
 3. Never change a task whose `eis.by` is `"user"`: he placed it by hand.
 4. Task text follows his rules: `**What:**`, `**Why it helps you:**`, `**Steps:**`, `**Official site:**`, links as `[Label](URL)`, no em dashes, no passwords or codes.
 5. Use Asia/Tokyo for dates you write into text. Timestamps are ISO strings in UTC.
+
+## How a task leaves the list: done or not needed
+
+This is the rule he asked for on 21 Dec 2026, because nobody could tell afterwards whether a task that was gone had been done or had only been dropped. A task is never just removed. It is closed, and the task itself says how:
+
+| Field | Meaning |
+| --- | --- |
+| `checked` | `true` once the task is closed |
+| `closedAs` | `"done"`: the thing happened. `"notneeded"`: it did not happen and no longer has to (plan changed, solved itself, someone else did it, too late, a duplicate, added by mistake) |
+| `closedWhy` | one line. For `"notneeded"`: why it is not needed (required when you close it). For `"done"`: what came of it (optional, and worth writing: a result, a number, where the file is) |
+| `closedBy` | `"claude"` or `"you"` (he closed it in the app). The database fills this in |
+| `completedAt` | when it was closed. The database fills it in when you leave it out |
+
+```sql
+-- done
+update public.docs set data = public.gsd_jsonb_merge(data, jsonb_build_object(
+  'checked', true, 'closedAs', 'done', 'closedWhy', 'Sent the form. The confirmation is in the chat',
+  'log', jsonb_build_object(to_char(clock_timestamp(), 'YYYYMMDDHH24MISSUS'),
+    jsonb_build_object('at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 'by', 'claude',
+      'text', 'Done: sent the form, because the deadline was today.', 'link', 'https://claude.ai/chat/...'))))
+where col = 'tasks' and id = '<id>' and not deleted;
+
+-- not needed (the same statement, in the form unattended sessions use)
+insert into public.docs (col, id, data) values ('tasks', '<id>',
+  $j${"checked": true, "closedAs": "notneeded", "closedWhy": "Plan changed: he takes the train, so there is no bus to book"}$j$::jsonb)
+on conflict (col, id) do update set data = public.gsd_jsonb_merge(public.docs.data, excluded.data);
+```
+
+What the database does about it (a trigger on `public.docs`, the same for every session and every scheduled task):
+
+- It refuses a close that does not say `closedAs`, a `"notneeded"` without `closedWhy`, any value other than the two, `deleted = true` on a task, and deleting a task row. The error message says what to write instead. Fix the statement and run it again: there is no way around the rule and none is needed.
+- It refuses a merge aimed at a task id that does not exist (it would add an empty task and leave the real one open). Check the id.
+- It fills in `closedBy` and `completedAt`. When you reopen a task (`{"checked": false}`) it clears all four fields.
+- It never refuses him: in the app the checkbox means done, and "Not needed" asks for a reason he may skip. So a task closed as not needed with no `closedWhy` was closed by him.
+
+How to decide:
+
+- **Done** only when the thing really happened and you checked it. Say what came of it in `closedWhy`.
+- **Not needed** when it will not be done and does not have to be. Say why in `closedWhy`, starting with one of his ready reasons where one fits: `Plan changed`, `Solved itself`, `Someone else did it`, `Too late`, `Duplicate` (then name the task that stays), followed by a few words, for example `Too late: the sale ended on 20 Dec`.
+- **You cannot tell which:** do not close it. Leave it open, set `status` to `"waiting"`, and ask him. A wrong "done" hides work that still has to happen.
+- **A task he should not have at all** (a duplicate you created, a mistake): close it as `"notneeded"` with that reason. It stays visible under Closed, which is the point: he can see what happened to it.
+- **Changing your mind:** merge the other `closedAs` with its own `closedWhy`. To put a task back on the list, merge `{"checked": false}` and add a log entry that says why.
+- **Sub-tasks** do not follow their parent in the database. Close each open sub-task yourself, with its own outcome.
+- **A repeating task** (`due.recurring` is true) is not closed when one round is over. Move `due.date` to the next date, and add a log entry: `Done this round: ...` or `Not needed this time: ...`. Close it (as not needed, with the reason) only when the whole habit stops.
+
+Tasks closed before 21 Dec 2026 have no `closedAs`: nobody recorded the outcome then. The app shows them as done. Do not guess an outcome for them. If the task's own log or notes prove one, you may add it, with a log entry that names the proof.
+
+In the app he sees all of this under **Closed** (filters: All, Done, Not needed), on each closed task ("Not needed · 8 Nov 15:00 · by Claude" and the line with the reason), and in the task's history.
 
 ## Collections
 
 | Path | Fields |
 | --- | --- |
-| `tasks/<id>` | `content`, `description` (Markdown), `projectId` (`"inbox"` or a project id), `sectionId` or null, `parentId` or null (sub-task), `order` (number, ascending), `priority` (1 = P1 highest, 4 = none), `labels` (array of label names), `due`, `deadline` (`YYYY-MM-DD` or null), `duration` (minutes or null), `checked`, `completedAt`, `comments`, `todoistId` or null, `tdHash`, `createdAt`, `updatedAt`, `eis`, `status`, `log`, `story`, `note`, `startBy` (`YYYY-MM-DD` or absent: the day work on a big task must begin; from that day it counts as urgent) |
+| `tasks/<id>` | `content`, `description` (Markdown), `projectId` (`"inbox"` or a project id), `sectionId` or null, `parentId` or null (sub-task), `order` (number, ascending), `priority` (1 = P1 highest, 4 = none), `labels` (array of label names), `due`, `deadline` (`YYYY-MM-DD` or null), `duration` (minutes or null), `checked`, `completedAt`, `closedAs`, `closedWhy`, `closedBy` (the three only on a closed task, see above), `comments`, `todoistId` or null, `tdHash`, `createdAt`, `updatedAt`, `eis`, `status`, `log`, `story`, `note`, `startBy` (`YYYY-MM-DD` or absent: the day work on a big task must begin; from that day it counts as urgent) |
 | `projects/<id>` | `name`, `color` (Todoist color name), `viewStyle` (`list` or `board`), `isFavorite`, `order`, `description`. The Inbox is `projects/inbox` |
 | `sections/<id>` | `projectId`, `name`, `order` |
 | `labels/<id>` | `name`, `color`, `order`, `isFavorite` |
@@ -86,7 +138,7 @@ The four blocks: important and urgent = Do it immediately, important only = Deci
 
 He reads what happened in Obsidian and in the app, and other sessions read it to know where things stand. So whenever you start, change, block or finish work on a task, write all three in the same update:
 
-1. **`status`**: `"doing"` (ongoing), `"waiting"` (on him or on someone else), `"todo"` (not started), or null to let the app decide. Done is `checked: true` plus `completedAt`.
+1. **`status`**: `"doing"` (ongoing), `"waiting"` (on him or on someone else), `"todo"` (not started), or null to let the app decide. A finished or dropped task is not a status: close it as done or as not needed (see "How a task leaves the list").
 2. **`log`**: a map of entries. Add one with a new key; never remove or rewrite old ones. `{"at": ISO time, "by": "claude", "text": "what you did and why, one or two sentences", "link": "the chat or document URL"}`.
 3. **`story`**: `{"text": Markdown, "at": ISO time, "by": "claude"}`. The whole story so far in 2 to 6 short lines: what was done and why, what changed and why. Write "I ..." for what he did and "Claude ..." for what a session did. Give a reason only when the task, a note or the log states it: never guess one. No em dashes. Replace the story each time, so it stays short.
 
@@ -109,8 +161,8 @@ The app on his computer writes one Markdown note per task into his vault, in the
 
 - `GSD list/INDEX.md`: the entry point
 - `GSD list/Tasks/INDEX.md`: open tasks by matrix block, the most urgent first, with status
-- `GSD list/Tasks/DONE.md`: finished tasks, newest first
-- `GSD list/Tasks/<title> - <last 6 of the id>.md`: status, the story, details, sub-tasks, and the full history behind a fold. The file name is fixed in the task's `note` field the first time it is written.
+- `GSD list/Tasks/DONE.md`: closed tasks in two parts, Done and Not needed, newest first, each with who closed it and the line that says why
+- `GSD list/Tasks/<title> - <last 6 of the id>.md`: status, the story, details, sub-tasks, and the full history behind a fold. The file name is fixed in the task's `note` field the first time it is written. A closed task's note carries `status` (`Done` or `Not needed`), `closed` (the day), `closed_as`, `closed_why` and `closed_by` in its front matter.
 
 These files are generated: never edit them, and never create notes there yourself. To change what they say, write to the database (status, log, story). A link of the form `<app address>#task-<id>` opens that task in the app.
 
