@@ -1,7 +1,8 @@
 -- GSD list: database for the standalone app.
 -- One owner, one table of documents that mirrors the app's collections
 -- (tasks, projects, sections, labels, filters, meta). Safe to run more than once.
--- It only creates things. Rows are never removed from the table: the app hides a document by setting its "deleted" flag.
+-- It only creates things. Rows are never removed from the table: the app hides a document by setting its "deleted" flag,
+-- and a task leaves the list by being closed as done or as not needed (see "how a task leaves the list").
 
 create schema if not exists private;   -- not exposed through the API, and no API role may use it
 
@@ -18,7 +19,7 @@ create table if not exists public.docs (
   constraint docs_data_ok check (jsonb_typeof(data) = 'object')
 );
 create index if not exists docs_updated_at_idx on public.docs (updated_at);
-comment on table public.docs is 'GSD list documents. col = collection, id = document id, data = the document. deleted rows are tombstones kept so that every device learns about a deletion.';
+comment on table public.docs is 'GSD list documents. col = collection, id = document id, data = the document. HOW A TASK LEAVES THE LIST: it is closed with an outcome, never erased. Merge {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"} into data. closedWhy is required for "notneeded" (why it is not needed, also for a duplicate or a mistake) and optional for "done" (the result). completedAt and closedBy are filled in by the database. Never set deleted on a task and never delete a task row: only the owner erases, in the app. To reopen a task, merge {"checked": false}. A closed task without closedAs was closed before 2026-12-21, when the outcome was not recorded yet.';
 
 create or replace function private.gsd_touch() returns trigger
 language plpgsql set search_path = '' as $$
@@ -28,6 +29,117 @@ begin
 end $$;
 create or replace trigger docs_touch before insert or update on public.docs
   for each row execute function private.gsd_touch();
+
+-- ---------------------------------------------------------------- how a task leaves the list
+-- A task is never just removed. It is closed with an outcome, written next to checked = true and completedAt:
+--   closedAs   'done' or 'notneeded'
+--   closedWhy  one line: why it is not needed, or (optional) the result when it is done
+--   closedBy   'you' (closed in the app) or 'claude' (closed by anything else); filled in here
+-- The trigger keeps that true for every writer.
+--   The app (the signed-in owner) is never refused, because a refused write would block its queue of changes:
+--   a close without closedAs counts as 'done' (older copies of the app send none), and the reason is optional.
+--   Everything else (SQL from a Claude session or a scheduled task) is refused unless it says closedAs, gives
+--   closedWhy for 'notneeded', and leaves the row in place: it may not set deleted on a task or delete its row.
+--   The error text says what to write instead.
+-- Reopening a task (checked = false) clears closedAs, closedWhy, closedBy and completedAt.
+-- A closed task without closedAs was closed before this rule existed. It can still be edited, and labelled later.
+create or replace function private.gsd_task_close_guard() returns trigger
+language plpgsql set search_path = '' as $$
+declare
+  app boolean := (select auth.uid()) is not null;
+  is_new boolean := tg_op = 'INSERT';
+  was_checked boolean := false;
+  is_checked boolean;
+  old_as text; old_why text;
+  as_ text; why text;
+  how constant text := 'To close a task, merge into data: {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"}. closedWhy is required for "notneeded" (why it is not needed) and optional for "done" (the result). Example: {"checked": true, "closedAs": "notneeded", "closedWhy": "Plan changed: taking the train instead"}. completedAt is filled in when left out. The rules are in the comment on table public.docs.';
+begin
+  if tg_op = 'DELETE' then
+    if old.col = 'tasks' and not app then
+      raise exception 'GSD list: task rows are never deleted. A task that is not needed (also a duplicate or a mistake) is closed as "notneeded" with the reason. %', how using errcode = 'P0001';
+    end if;
+    return old;
+  end if;
+  if new.col <> 'tasks' then return new; end if;
+  if is_new then
+    -- "insert ... on conflict do update" reaches this point with the new values only. When the row is already
+    -- there, the update that follows is checked instead, with the merged document.
+    perform 1 from public.docs d where d.col = new.col and d.id = new.id;
+    if found then return new; end if;
+  else
+    was_checked := coalesce((old.data -> 'checked') = 'true'::jsonb, false);
+    old_as := old.data ->> 'closedAs';
+    old_why := nullif(btrim(coalesce(old.data ->> 'closedWhy', '')), '');
+  end if;
+  if new.deleted and not app and (is_new or not old.deleted) then
+    raise exception 'GSD list: a session never erases a task (deleted = true); only the owner does, in the app. A task that is not needed (also a duplicate or a mistake) is closed as "notneeded" with the reason. %', how using errcode = 'P0001';
+  end if;
+  is_checked := coalesce((new.data -> 'checked') = 'true'::jsonb, false);
+  as_ := new.data ->> 'closedAs';
+  why := nullif(btrim(coalesce(new.data ->> 'closedWhy', '')), '');
+
+  -- an open task carries no outcome
+  if not is_checked then
+    if as_ is not null and not app and (is_new or as_ is distinct from old_as) then
+      raise exception 'GSD list: closedAs is set but checked is not true, so the task would stay open. %', how using errcode = 'P0001';
+    end if;
+    if new.data ?| array['closedAs', 'closedWhy', 'closedBy'] then
+      new.data := new.data - 'closedAs' - 'closedWhy' - 'closedBy';
+    end if;
+    if was_checked and coalesce(new.data ->> 'completedAt', '') <> '' then
+      new.data := new.data || jsonb_build_object('completedAt', null);
+    end if;
+    return new;
+  end if;
+
+  -- a closed task
+  if as_ is not null and as_ not in ('done', 'notneeded') then
+    if not app then
+      raise exception 'GSD list: closedAs must be "done" or "notneeded", not "%". %', as_, how using errcode = 'P0001';
+    end if;
+    as_ := 'done'; new.data := new.data || jsonb_build_object('closedAs', as_);
+  end if;
+  if as_ is null then
+    if not is_new and was_checked and old_as is not null then
+      -- the outcome is already recorded and this write leaves it out
+      if not app then
+        raise exception 'GSD list: the outcome of a closed task cannot be removed. Change closedAs to "done" or "notneeded", or reopen the task with {"checked": false}. %', how using errcode = 'P0001';
+      end if;
+      as_ := old_as; why := old_why;
+      new.data := new.data || jsonb_build_object('closedAs', old_as, 'closedWhy', old.data -> 'closedWhy', 'closedBy', old.data -> 'closedBy');
+    elsif app then
+      if not is_new then          -- the checkbox of an older copy of the app: it means done
+        as_ := 'done'; new.data := new.data || jsonb_build_object('closedAs', as_);
+      end if;                     -- a closed task that arrives whole without an outcome (a restored backup) stays as it is
+    elsif is_new or not was_checked then
+      raise exception 'GSD list: this closes a task without saying whether it is done or not needed. %', how using errcode = 'P0001';
+    end if;
+  end if;
+  -- the line belongs to its outcome: when the outcome changes and no new line comes with it, the old line goes
+  if not is_new and was_checked and old_as is not null and as_ is distinct from old_as
+     and why is not null and why is not distinct from old_why then
+    why := null; new.data := new.data - 'closedWhy';
+  end if;
+  if as_ = 'notneeded' and why is null and not app
+     and not (not is_new and was_checked and old_as = 'notneeded' and old_why is null) then
+    raise exception 'GSD list: "notneeded" needs the reason in closedWhy. %', how using errcode = 'P0001';
+  end if;
+  if as_ is not null then
+    if is_new then
+      if coalesce(new.data ->> 'closedBy', '') not in ('you', 'claude') then
+        new.data := new.data || jsonb_build_object('closedBy', case when app then 'you' else 'claude' end);
+      end if;
+    elsif not was_checked or old_as is distinct from as_ then
+      new.data := new.data || jsonb_build_object('closedBy', case when app then 'you' else 'claude' end);
+    end if;
+  end if;
+  if coalesce(new.data ->> 'completedAt', '') = '' then
+    new.data := new.data || jsonb_build_object('completedAt', to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
+  end if;
+  return new;
+end $$;
+create or replace trigger docs_close_guard before insert or update or delete on public.docs
+  for each row execute function private.gsd_task_close_guard();
 
 -- ---------------------------------------------------------------- the single owner
 create table if not exists private.gsd_owner (

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs supabase/schema.sql against a throwaway local Postgres with a small Supabase stand-in,
-then checks access rules, writes, merging, and the one-time owner setup."""
-import json, os, shutil, subprocess, sys, hashlib, time
+then checks access rules, writes, merging, the one-time owner setup, and how a task leaves the list."""
+import json, os, re, shutil, subprocess, sys, hashlib, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PGDIR = '/var/lib/postgresql/gsd-test'
@@ -207,6 +207,120 @@ def run():
     check('import door closes', rc == 0 and out == '0', err + out)
     out, err, rc = psql("select count(*) from public.docs where not deleted", role='authenticated', sub=OWNER)
     check('owner sees imported documents', out == '34', out + err)
+
+    # ---- how a task leaves the list: closed as done or as not needed, never just gone
+    ISO = r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$'
+    q = lambda o: json.dumps(o).replace("'", "''")
+
+    def row(i, col='tasks'):
+        out, _, _ = psql("select jsonb_build_object('d', data, 'x', deleted)::text from public.docs where col = '%s' and id = '%s'" % (col, i))
+        return json.loads(out) if out else None
+
+    def merge(i, patch):            # the plain form a Claude session uses (no signed-in user)
+        return psql("update public.docs set data = public.gsd_jsonb_merge(data, '%s'::jsonb) where col = 'tasks' and id = '%s'" % (q(patch), i))
+
+    def upsert(i, patch):           # the form unattended sessions use
+        return psql("insert into public.docs (col, id, data) values ('tasks', '%s', '%s'::jsonb) on conflict (col, id) do update set data = public.gsd_jsonb_merge(public.docs.data, excluded.data)" % (i, q(patch)))
+
+    out, err, rc = psql("select count(*) from pg_trigger where tgrelid = 'public.docs'::regclass and tgname = 'docs_close_guard' and not tgisinternal")
+    check('the rule is installed once', out == '1', out + err)
+
+    # a session adds and closes tasks
+    out, err, rc = psql("insert into public.docs (col, id, data) values ('tasks', 'c1', '%s'), ('tasks', 'c2', '%s')" % (q({'content': 'Call the bank', 'checked': False}), q({'content': 'No checked field'})))
+    out2, err2, rc2 = upsert('c5', {'content': 'New from the morning triage', 'checked': False, 'completedAt': None})
+    check('a session adds open tasks', rc == 0 and rc2 == 0 and row('c1')['d'] == {'content': 'Call the bank', 'checked': False} and row('c2')['d'] == {'content': 'No checked field'} and row('c5')['d']['completedAt'] is None, err + err2)
+    out, err, rc = merge('c1', {'checked': True, 'completedAt': '2026-12-21T01:00:00.000Z'})
+    check('a session cannot close a task without an outcome', rc != 0 and 'without saying whether it is done or not needed' in err and '"closedAs": "notneeded"' in err and row('c1')['d'] == {'content': 'Call the bank', 'checked': False}, err)
+    out, err, rc = upsert('c1', {'checked': True})
+    check('... nor with the merge form unattended sessions use', rc != 0 and 'without saying' in err and row('c1')['d']['checked'] is False, err)
+    out, err, rc = psql("insert into public.docs (col, id, data) values ('tasks', 'c3', '%s')" % q({'content': 'Born closed', 'checked': True}))
+    check('... nor add a task that is already closed without one', rc != 0 and 'without saying' in err and row('c3') is None, err)
+    out, err, rc = merge('c1', {'checked': True, 'closedAs': 'cancelled', 'closedWhy': 'x'})
+    check('closedAs must be done or notneeded', rc != 0 and 'must be "done" or "notneeded", not "cancelled"' in err, err)
+    out, err, rc = merge('c1', {'closedAs': 'done'})
+    check('closedAs without checked is refused', rc != 0 and 'checked is not true' in err, err)
+    out, err, rc = merge('c1', {'checked': True, 'closedAs': 'notneeded'})
+    check('not needed needs a reason', rc != 0 and 'needs the reason in closedWhy' in err, err)
+    out, err, rc = merge('c1', {'checked': True, 'closedAs': 'notneeded', 'closedWhy': '   '})
+    check('... and a blank one does not count', rc != 0 and 'needs the reason in closedWhy' in err and row('c1')['d']['checked'] is False, err)
+    out, err, rc = upsert('c1', {'checked': True, 'closedAs': 'notneeded', 'closedWhy': 'Plan changed: taking the train instead'})
+    d = row('c1')['d']
+    check('a session closes a task as not needed, with the reason', rc == 0 and d.get('checked') is True and d.get('closedAs') == 'notneeded' and d.get('closedWhy') == 'Plan changed: taking the train instead' and d.get('closedBy') == 'claude' and re.match(ISO, d.get('completedAt') or ''), json.dumps(d) + err)
+    out, err, rc = merge('c2', {'checked': True, 'completedAt': '2026-12-20T03:00:00.000Z', 'closedAs': 'done'})
+    d = row('c2')['d']
+    check('a session closes a task as done, the result line is optional', rc == 0 and d.get('closedAs') == 'done' and d.get('closedBy') == 'claude' and d.get('completedAt') == '2026-12-20T03:00:00.000Z' and 'closedWhy' not in d, json.dumps(d) + err)
+
+    # later changes to a closed task
+    out, err, rc = upsert('c1', {'log': {'k1': {'at': '2026-12-21T01:10:00.000Z', 'by': 'claude', 'text': 'Told him why'}}})
+    d = row('c1')['d']
+    check('a closed task can still be edited', rc == 0 and d['log']['k1']['text'] == 'Told him why' and d['closedAs'] == 'notneeded' and d['closedBy'] == 'claude', json.dumps(d) + err)
+    out, err, rc = upsert('c1', {'checked': True, 'status': None})
+    check('writing checked again on a closed task changes nothing', rc == 0 and row('c1')['d']['closedAs'] == 'notneeded', err)
+    out, err, rc = merge('c1', {'closedAs': None})
+    check('the outcome cannot be removed', rc != 0 and 'cannot be removed' in err and row('c1')['d']['closedAs'] == 'notneeded', err)
+    out, err, rc = merge('c2', {'closedWhy': 'Paid at the counter'})
+    out2, err2, rc2 = merge('c2', {'closedAs': 'notneeded'})
+    check('changing done to not needed needs its own reason', rc == 0 and rc2 != 0 and 'needs the reason' in err2 and row('c2')['d']['closedAs'] == 'done' and row('c2')['d']['closedWhy'] == 'Paid at the counter', err + err2)
+    out, err, rc = merge('c2', {'closedAs': 'notneeded', 'closedWhy': 'Someone else did it'})
+    d = row('c2')['d']
+    check('... and works with one', rc == 0 and d['closedAs'] == 'notneeded' and d['closedWhy'] == 'Someone else did it' and d['completedAt'] == '2026-12-20T03:00:00.000Z', json.dumps(d) + err)
+    out, err, rc = merge('c2', {'closedAs': 'done'})
+    d = row('c2')['d']
+    check('changing not needed to done drops the old reason', rc == 0 and d['closedAs'] == 'done' and 'closedWhy' not in d, json.dumps(d) + err)
+    out, err, rc = upsert('c2', {'checked': False})
+    d = row('c2')['d']
+    check('reopening clears the outcome', rc == 0 and d == {'content': 'No checked field', 'checked': False, 'completedAt': None}, json.dumps(d) + err)
+
+    # erasing
+    out, err, rc = psql("update public.docs set deleted = true where col = 'tasks' and id = 'c1'")
+    check('a session cannot erase a task', rc != 0 and 'never erases a task' in err and row('c1')['x'] is False, err)
+    out, err, rc = psql("delete from public.docs where col = 'tasks' and id = 'c1'")
+    check('... or delete its row', rc != 0 and 'never deleted' in err and row('c1') is not None, err)
+    out, err, rc = psql("insert into public.docs (col, id, data, deleted) values ('tasks', 'c4', '%s', true)" % q({'content': 'x'}))
+    check('... or add one that is already erased', rc != 0 and 'never erases a task' in err and row('c4') is None, err)
+    out, err, rc = psql("insert into public.docs (col, id, data) values ('labels', 'l1', '%s'); update public.docs set deleted = true where col = 'labels' and id = 'l1'" % q({'name': 'Errand', 'checked': True}))
+    check('the rule is about tasks only', rc == 0 and row('l1', 'labels') == {'d': {'name': 'Errand', 'checked': True}, 'x': True}, err)
+
+    # the app (the signed-in owner) is never refused
+    apply([{'op': 'set', 'col': 'tasks', 'id': 'a1', 'data': {'content': 'App task', 'checked': False, 'completedAt': None}}])
+    res, err = apply([{'op': 'update', 'col': 'tasks', 'id': 'a1', 'data': {'checked': True, 'completedAt': '2026-12-21T02:00:00.000Z'}}])
+    d = res['rows'][0]['data'] if res else {}
+    check('the checkbox of an older copy of the app means done', res and d.get('closedAs') == 'done' and d.get('closedBy') == 'you' and d.get('completedAt') == '2026-12-21T02:00:00.000Z', json.dumps(res) + err)
+    res, err = apply([{'op': 'update', 'col': 'tasks', 'id': 'a1', 'data': {'checked': False, 'completedAt': None}}])
+    d = res['rows'][0]['data'] if res else {}
+    check('the app reopens a task', res and d == {'content': 'App task', 'checked': False, 'completedAt': None}, json.dumps(res) + err)
+    res, err = apply([{'op': 'update', 'col': 'tasks', 'id': 'a1', 'data': {'checked': True, 'completedAt': '2026-12-21T02:05:00.000Z', 'closedAs': 'notneeded', 'closedWhy': None, 'closedBy': 'you'}}])
+    d = res['rows'][0]['data'] if res else {}
+    check('in the app the reason is optional', res and res['rejected'] == [] and d.get('closedAs') == 'notneeded' and d.get('closedWhy') is None and d.get('closedBy') == 'you', json.dumps(res) + err)
+    out, err, rc = merge('a1', {'status': 'waiting'})
+    check('a session can still edit a task he closed without a reason', rc == 0 and row('a1')['d']['status'] == 'waiting', err)
+    res, err = apply([{'op': 'update', 'col': 'tasks', 'id': 'a1', 'data': {'closedAs': 'bogus'}}])
+    check('an unknown outcome from the app counts as done', res and res['rejected'] == [] and res['rows'][0]['data']['closedAs'] == 'done', json.dumps(res) + err)
+    res, err = apply([{'op': 'set', 'col': 'tasks', 'id': 'c1', 'data': {'content': 'Call the bank', 'checked': True, 'completedAt': '2026-12-21T01:00:00.000Z'}}])
+    d = res['rows'][0]['data'] if res else {}
+    check('a whole-document write from the app keeps the recorded outcome', res and d.get('closedAs') == 'notneeded' and d.get('closedWhy') == 'Plan changed: taking the train instead' and d.get('closedBy') == 'claude', json.dumps(res) + err)
+    res, err = apply([{'op': 'remove', 'col': 'tasks', 'id': 'a1'}])
+    res2, err2 = apply([{'op': 'set', 'col': 'tasks', 'id': 'a1', 'data': {'content': 'App task', 'checked': True, 'completedAt': '2026-12-21T02:05:00.000Z', 'closedAs': 'done', 'closedBy': 'you'}}])
+    check('the owner can still erase a task in the app, and undo it', res and res['rows'][0]['deleted'] is True and res2 and res2['rows'][0]['deleted'] is False and res2['rows'][0]['data']['closedAs'] == 'done', json.dumps(res) + err + err2)
+    res, err = apply([{'op': 'set', 'col': 'tasks', 'id': 'b1', 'data': {'content': 'Closed before the rule', 'checked': True, 'completedAt': '2026-11-30T00:00:00.000Z'}},
+                      {'op': 'set', 'col': 'tasks', 'id': 'b2', 'data': {'content': 'Closed by a session', 'checked': True, 'completedAt': '2026-12-21T00:00:00.000Z', 'closedAs': 'notneeded', 'closedWhy': 'Duplicate', 'closedBy': 'claude'}}])
+    check('restoring a backup in the app keeps closed tasks as they were', res and res['rejected'] == [] and res['rows'][0]['data'] == {'content': 'Closed before the rule', 'checked': True, 'completedAt': '2026-11-30T00:00:00.000Z'} and res['rows'][1]['data']['closedBy'] == 'claude', json.dumps(res) + err)
+
+    # tasks closed before the rule (no outcome recorded)
+    out, err, rc = upsert('b1', {'log': {'k': {'at': '2026-12-21T03:00:00.000Z', 'by': 'claude', 'text': 'Looked at it'}}})
+    d = row('b1')['d']
+    check('a task closed before the rule can still be edited by a session', rc == 0 and d['log']['k']['text'] == 'Looked at it' and 'closedAs' not in d and 'closedBy' not in d, json.dumps(d) + err)
+    out, err, rc = upsert('b1', {'closedAs': 'notneeded', 'closedWhy': 'Solved itself'})
+    d = row('b1')['d']
+    check('... and get its outcome later', rc == 0 and d['closedAs'] == 'notneeded' and d['closedWhy'] == 'Solved itself' and d['closedBy'] == 'claude' and d['completedAt'] == '2026-11-30T00:00:00.000Z', json.dumps(d) + err)
+
+    # the one-time import follows the same rule
+    tmp = os.path.join(PGDIR, 'import.sql')
+    rc, err = run_file(tmp)
+    psql("insert into private.gsd_import_token (token_hash, expires_at) values ('%s', now() + interval '1 hour')" % hashlib.sha256(tok.encode()).hexdigest())
+    out, err, rc = psql("select public.gsd_import('%s', '%s'::jsonb)" % (tok, q([{'col': 'tasks', 'id': 'i100', 'data': {'content': 'Imported, closed', 'checked': True, 'completedAt': '2026-12-01T00:00:00.000Z', 'closedAs': 'done'}}])), role='anon')
+    out2, err2, rc2 = psql("select public.gsd_import('%s', '%s'::jsonb)" % (tok, q([{'col': 'tasks', 'id': 'i101', 'data': {'content': 'Imported, no outcome', 'checked': True}}])), role='anon')
+    check('an import brings closed tasks in with their outcome, and not without', rc == 0 and row('i100')['d']['closedAs'] == 'done' and rc2 != 0 and 'without saying' in err2 and row('i101') is None, out + err + err2)
 
 
 main()
