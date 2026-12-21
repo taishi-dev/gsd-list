@@ -4,7 +4,6 @@ then checks access rules, writes, merging, and the one-time owner setup."""
 import json, os, shutil, subprocess, sys, hashlib, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SP = '/tmp/claude-0/-home-user/f55a9c8d-1055-54e4-8284-70738cbef853/scratchpad'
 PGDIR = '/var/lib/postgresql/gsd-test'
 BIN = '/usr/lib/postgresql/16/bin'
 PORT = '54329'

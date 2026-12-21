@@ -1,10 +1,12 @@
-// Shared test harness: opens the built page against an in-memory database seeded with the real import data.
+// Shared test harness: opens the built page against an in-memory database filled with the made-up list from seed.js.
 const { chromium } = require('playwright');
 const fs = require('fs'), path = require('path');
-const SP = '/tmp/claude-0/-home-user/f55a9c8d-1055-54e4-8284-70738cbef853/scratchpad';
+const { buildSeed } = require('./seed');
+// Screenshots and other test output. Set GSD_TEST_OUT to put them somewhere else.
+const SP = process.env.GSD_TEST_OUT || path.join(__dirname, '..', '.test-out');
 const SHOTS = path.join(SP, 'shots'); fs.mkdirSync(SHOTS, { recursive: true });
-const seed = fs.readFileSync(path.join(SP, 'import/seed.json'), 'utf8');
-const lib = fs.readFileSync(path.join(SP, 'vendor/package/preact/standalone.umd.js'), 'utf8');
+const seed = JSON.stringify(buildSeed({ today: '2026-11-10', legacy: true }));
+const lib = fs.readFileSync(path.join(__dirname, '../web/lib/preact-htm.js'), 'utf8');
 const PAGE = 'file://' + path.join(__dirname, '../dist/preview.html');
 
 const mock = `(() => {

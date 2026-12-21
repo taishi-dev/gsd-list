@@ -3,9 +3,11 @@
 const { chromium } = require('playwright');
 const fs = require('fs'), path = require('path');
 const fake = require('./fake-supabase');
-const SP = '/tmp/claude-0/-home-user/f55a9c8d-1055-54e4-8284-70738cbef853/scratchpad';
+const { buildSeed } = require('./seed');
+const SP = process.env.GSD_TEST_OUT || path.join(__dirname, '..', '.test-out');
 const SHOTS = path.join(SP, 'shots'); fs.mkdirSync(SHOTS, { recursive: true });
-const seed = JSON.parse(fs.readFileSync(path.join(SP, 'import/seed.json'), 'utf8'));
+// The made-up list, dated from today in Tokyo (the devices in this test use the real clock).
+const seed = buildSeed({ today: new Date(Date.now() + 9 * 3600000).toISOString().slice(0, 10), legacy: false });
 const EMAIL = 'tester@example.com', PW = 'correct horse 42', PW2 = 'another horse 43', CODE = 'Setup_Code-0123456789abcdefXYZ';
 let failed = 0;
 const check = (label, ok, extra) => { if (!ok) failed++; console.log((ok ? 'ok   ' : 'FAIL ') + label + (extra && !ok ? '  ' + String(extra).slice(0, 400) : '')); };

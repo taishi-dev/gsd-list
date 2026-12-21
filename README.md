@@ -37,7 +37,7 @@ python3 tools/build.py
 npm install && npm test
 ```
 
-The tests need Python 3, Node, Playwright with Chromium, and a local PostgreSQL 16 (they start a throwaway database and a small stand-in for Supabase). The screen tests also read a seed file of exported documents (`import/seed.json` under the folder named at the top of `test/harness.js`): real task data is kept out of this repository on purpose.
+The tests need Python 3, Node, Playwright with Chromium, and a local PostgreSQL 16 (they start a throwaway database and a small stand-in for Supabase). They run on a made-up list built by `test/seed.js`: real task data is kept out of this repository on purpose. Screenshots go to `.test-out/` (set `GSD_TEST_OUT` to choose another folder).
 
 Publishing the standalone app: copy the rebuilt `site/` folder over the `gsd` folder of the repository `taishi-dev/taishi-dev.github.io` and push to `main`. GitHub Pages serves it at `https://taishi-dev.github.io/gsd/` a minute or two later. Devices pick the new version up on their next start and offer a "Reload" button.
 
