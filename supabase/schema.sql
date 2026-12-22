@@ -19,7 +19,7 @@ create table if not exists public.docs (
   constraint docs_data_ok check (jsonb_typeof(data) = 'object')
 );
 create index if not exists docs_updated_at_idx on public.docs (updated_at);
-comment on table public.docs is 'GSD list documents. col = collection, id = document id, data = the document. HOW A TASK LEAVES THE LIST: it is closed with an outcome, never erased. Merge {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"} into data. closedWhy is required for "notneeded" (why it is not needed, also for a duplicate or a mistake) and optional for "done" (the result). completedAt and closedBy are filled in by the database. Never set deleted on a task and never delete a task row: only the owner erases, in the app. To reopen a task, merge {"checked": false}. A closed task without closedAs was closed before 2026-12-21, when the outcome was not recorded yet.';
+comment on table public.docs is 'GSD list documents. col = collection, id = document id, data = the document. HOW A TASK LEAVES THE LIST: it is closed with an outcome, never erased. Merge {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"} into data. closedWhy is required for "notneeded" (why it is not needed, also for a duplicate or a mistake) and optional for "done" (the result). completedAt and closedBy are filled in by the database. Never set deleted on a task and never delete a task row: only the owner erases, in the app. To reopen a task, merge {"checked": false}. A closed task without closedAs was closed before 2026-12-22, when the outcome was not recorded yet: do not guess one.';
 
 create or replace function private.gsd_touch() returns trigger
 language plpgsql set search_path = '' as $$

@@ -96,7 +96,7 @@ How to decide:
 - **Sub-tasks** do not follow their parent in the database. Close each open sub-task yourself, with its own outcome.
 - **A repeating task** (`due.recurring` is true) is not closed when one round is over. Move `due.date` to the next date, and add a log entry: `Done this round: ...` or `Not needed this time: ...`. Close it (as not needed, with the reason) only when the whole habit stops.
 
-Tasks closed before 21 Dec 2026 have no `closedAs`: nobody recorded the outcome then. The app shows them as done. Do not guess an outcome for them. If the task's own log or notes prove one, you may add it, with a log entry that names the proof.
+Tasks closed before 22 Dec 2026 (the day the database started to enforce this) mostly have no `closedAs`: nobody recorded the outcome then. The app shows them as done. Do not guess an outcome for them. If the task's own log or notes prove one, you may add it, with a log entry that names the proof (19 of them were labelled that way on 22 Dec 2026).
 
 In the app he sees all of this under **Closed** (filters: All, Done, Not needed), on each closed task ("Not needed · 8 Nov 15:00 · by Claude" and the line with the reason), and in the task's history.
 
