@@ -23,7 +23,7 @@ function TaskDetail({ id, close }) {
     : e.rule === 'buy' ? 'Something to buy or book: always urgent and important by your rules.'
     : e.rule === 'habit' ? 'A repeating habit: it sits in "Do it later" by your rules.'
     : (e.reason ? e.reason.replace(/\.$/, '') + '. ' : '') + (e.tier === 0 ? 'Urgent: due today or overdue.' : e.tier === 1 ? 'Urgent by your rules, whatever the date.' : e.tier === 2 && e.start ? 'Urgent: time to start, so the deadline does not surprise you (start date ' + fmtDay(e.start, st, true) + ').' : e.tier === 2 ? (win === 1 ? 'Urgent: due tomorrow.' : 'Urgent: due within ' + win + ' days.') : e.mode === 'no' ? 'Marked not time-critical.' : e.n != null ? 'Not urgent yet: due in ' + e.n + ' days.' : 'Not urgent: no date.');
-  const [going, go2] = [false, () => A.toggleTask(id)];
+  const [going, go2] = [false, e => askClose(e, t)];
   const stat = statusOf(t), tl = head ? [] : timelineOf(t), stale = head ? 0 : storyStale(t);
   const cAs = closedAs(t), cWhy = closedWhy(t);
   const statMenu = ev => UI.pop(ev.currentTarget, c => html`<div class="menu">

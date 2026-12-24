@@ -50,7 +50,9 @@ const only = process.argv[2] || 'all';
     // complete with undo, then complete a recurring task
     await nav(page, 'today');
     const first = page.locator('.card').first(), ft = await first.locator('.t-content').innerText();
-    await first.locator('.chk').click(); await page.waitForTimeout(450);
+    await first.locator('.chk').click(); await page.waitForSelector('.cc');
+    check('the circle on a card asks first', (await page.locator('.cc .mi .tx').allInnerTexts()).join('|') === 'Done|Not needed' && await page.evaluate(t => [...window.__col('tasks').values()].some(v => v.content === t && !v.checked), ft));
+    await page.locator('.cc .mi').first().click(); await page.waitForTimeout(450);
     check('complete marks checked, as done', await page.evaluate(t => [...window.__col('tasks').values()].some(v => v.content === t && v.checked && v.closedAs === 'done'), ft));
     await page.locator('.toast button', { hasText: 'Undo' }).click(); await page.waitForTimeout(150);
     check('undo restores', await page.evaluate(t => [...window.__col('tasks').values()].some(v => v.content === t && !v.checked && v.closedAs == null), ft));
@@ -119,21 +121,55 @@ const only = process.argv[2] || 'all';
     await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
     let t, h;
 
-    // the checkbox means done; its message offers the other outcome
-    await row('Return the library books').locator('.chk').click(); await page.waitForTimeout(450);
+    // the circle asks: Done and Not needed are offered at the same time, and nothing is saved before he picks
+    const tapAt = async c => { await row(c).locator('.chk').scrollIntoViewIfNeeded(); const b = await row(c).locator('.chk').boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2; await page.mouse.click(x, y); await page.waitForSelector('.cc'); await page.waitForTimeout(80); return [x, y]; };
+    const card = xy => page.evaluate(([x, y]) => { const c = document.querySelector('.cc'); if (!c) return null; const f = c.querySelector('.mi').getBoundingClientRect(), i = c.querySelector('.mi .ic').getBoundingClientRect(), r = c.getBoundingClientRect(), q = k => (c.querySelector(k) || {}).textContent || '';
+      return { name: q('.cc-t'), rows: [...c.querySelectorAll('.mi .tx')].map(e => e.textContent).join('|'), chips: [...c.querySelectorAll('.chip')].map(e => e.textContent).join('|'), label: q('.cc-lb'), note: q('.cc-note'),
+        under: x >= f.left && x <= f.right && y >= f.top && y <= f.bottom, onCircle: Math.abs(i.left + i.width / 2 - x) <= 1, up: !!document.querySelector('.pop.up'), inside: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, focus: document.activeElement ? document.activeElement.textContent : '' }; }, xy);
+    let xy = await tapAt('Return the library books'), cd = await card(xy);
     t = await T('Return the library books');
-    check('checkbox closes the task as done, by you', !!t && t.checked && t.closedAs === 'done' && t.closedBy === 'you' && !!t.completedAt && t.closedWhy == null, brief(t));
-    check('its message offers Undo and Not needed', (await page.locator('.toast').last().locator('button').allInnerTexts()).join('|') === 'Undo|Not needed');
-    await page.locator('.toast button', { hasText: 'Not needed' }).click(); await page.waitForSelector('.nn-dlg');
-    check('the box says the task changes from done to not needed', /changes from done to not needed/.test(await page.locator('.nn-dlg p').first().innerText()));
+    check('one click on the circle saves nothing', !!t && !t.checked && t.closedAs == null && (await page.locator('.toast').count()) === 0, brief(t));
+    check('it offers Done and Not needed together, with the ready reasons', !!cd && cd.name === 'Return the library books' && cd.rows === 'Done|Not needed' && cd.label === 'Not needed because' && cd.chips === 'Plan changed|Solved itself|Someone else did it|Too late|Duplicate|Other…' && cd.note === '', JSON.stringify(cd));
+    check('"Done" lies on the circle, under the pointer, and has the focus', !!cd && cd.under && cd.onCircle && !cd.up && cd.inside && /^Done/.test(cd.focus), JSON.stringify(cd));
+    await shot(page, 'nn-d-12-circle');
+    await page.keyboard.press('Escape'); await page.waitForTimeout(100);
+    check('Esc closes the card and changes nothing', (await page.locator('.cc').count()) === 0 && !(await T('Return the library books')).checked);
+    await tapAt('Return the library books'); await page.mouse.click(1000, 520); await page.waitForTimeout(100);
+    check('a click outside closes the card and does nothing else', (await page.locator('.cc').count()) === 0 && (await page.locator('.detail').count()) === 0 && !(await T('Return the library books')).checked);
+    xy = await tapAt('Return the library books'); await page.mouse.click(xy[0], xy[1]); await page.waitForTimeout(450);
+    t = await T('Return the library books');
+    check('a second click on the same spot closes the task as done, by you', !!t && t.checked && t.closedAs === 'done' && t.closedBy === 'you' && !!t.completedAt && t.closedWhy == null, brief(t));
+    check('its message offers Undo only', (await page.locator('.toast').last().locator('button').allInnerTexts()).join('|') === 'Undo' && (await row('Return the library books').count()) === 0);
+    await undo('1 task completed');
+    t = await T('Return the library books'); check('undo reopens it', !!t && !t.checked && t.closedAs == null, brief(t));
+    await tapAt('Return the library books'); await page.locator('.cc .chip', { hasText: 'Plan changed' }).click(); await page.waitForTimeout(450);
+    t = await T('Return the library books');
+    check('one click on a ready reason closes it as not needed, with that reason', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Plan changed' && t.closedBy === 'you', brief(t));
+    h = await hist('Return the library books'); check('history: not needed, and why', h.includes('you: Not needed: Plan changed'), h.join(' | '));
+    await undo('Closed as not needed');
+    await tapAt('Return the library books'); await page.locator('.cc .mi', { hasText: 'Not needed' }).click(); await page.waitForTimeout(450);
+    t = await T('Return the library books');
+    check('the line "Not needed" closes it without a reason', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy == null, brief(t));
+    await undo('Closed as not needed');
+    await tapAt('Return the library books'); await page.locator('.cc .chip', { hasText: 'Other' }).click(); await page.waitForSelector('.nn-dlg');
+    check('"Other…" opens the box for his own words; still nothing is saved', (await page.locator('.cc').count()) === 0 && !(await T('Return the library books')).checked);
     await page.locator('.nn-dlg .chip', { hasText: 'Plan changed' }).click(); await page.locator('#nn-why').fill('taking the train instead'); await submit();
     t = await T('Return the library books');
     check('a ready reason plus own words are saved as one line', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Plan changed: taking the train instead' && t.closedBy === 'you', brief(t));
-    h = await hist('Return the library books');
-    check('the history says both steps in words', h.includes('you: Completed') && h.includes('you: Changed to not needed: Plan changed: taking the train instead') && h.filter(x => /Not needed|Completed/.test(x)).length === 1, h.join(' | '));
-    await undo('Changed to not needed');
-    t = await T('Return the library books');
-    check('undo puts it back to done, without the reason', !!t && t.checked && t.closedAs === 'done' && t.closedWhy == null, brief(t));
+    await undo('Closed as not needed');
+    // the keyboard: Enter on the circle, then N, or Enter again for done
+    await row('Return the library books').locator('.chk').focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(80);
+    cd = await card([0, 0]);
+    check('Enter on the circle opens the card on it, with "Done" in focus', !!cd && cd.onCircle === false && /^Done/.test(cd.focus) && cd.inside, JSON.stringify(cd));
+    await page.keyboard.press('n'); await page.waitForTimeout(450);
+    t = await T('Return the library books'); check('the key N means not needed', !!t && t.checked && t.closedAs === 'notneeded', brief(t));
+    await undo('Closed as not needed');
+    await row('Return the library books').locator('.chk').focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(80); await page.keyboard.press('Enter'); await page.waitForTimeout(450);
+    t = await T('Return the library books'); check('Enter, Enter means done', !!t && t.checked && t.closedAs === 'done' && t.closedWhy == null, brief(t));
+    // a task with open sub-tasks says so before he picks
+    await tapAt('Move to the new apartment'); cd = await card([0, 0]);
+    check('the card warns that open sub-tasks close too', !!cd && cd.note === 'Also closes its 2 open sub-tasks.', JSON.stringify(cd));
+    await page.keyboard.press('Escape'); await page.waitForTimeout(100);
 
     // the menu (right-click here, long press on a phone): not needed, no reason given
     await rclick('Buy a birthday card');
@@ -152,6 +188,20 @@ const only = process.argv[2] || 'all';
     t = await T('Water the plants');
     check('Esc closes the box and changes nothing', (await page.locator('.nn-dlg').count()) === 0 && !!t && !t.checked && t.closedAs == null, brief(t));
 
+    // a repeating task on the circle: done this time or skip this time; stopping for good is never one tap
+    xy = await tapAt('Read the Bloomberg market wrap'); cd = await card(xy);
+    check('the circle of a repeating task offers this time only', !!cd && cd.rows === 'Done this time|Skip this time|Say why, or stop for good…' && cd.chips === '' && cd.under, JSON.stringify(cd));
+    await page.locator('.cc .mi', { hasText: 'Skip this time' }).click(); await page.waitForTimeout(200);
+    t = await T('Read the Bloomberg market wrap');
+    check('circle, skip: it stays open and moves to its next date', !!t && !t.checked && t.closedAs == null && t.due.date === '2026-11-11' && !t.lastCompletedAt, brief(t));
+    await undo('Skipped this time');
+    xy = await tapAt('Stretch for ten minutes'); await page.mouse.click(xy[0], xy[1]); await page.waitForTimeout(200);
+    t = await T('Stretch for ten minutes');
+    check('circle, second click: done this time, next date', !!t && !t.checked && t.due.date === '2026-11-11' && !!t.lastCompletedAt && /Completed\. Next: /.test(await page.locator('.toast').last().innerText()), brief(t));
+    await undo('Completed. Next');
+    await tapAt('Read the Bloomberg market wrap'); await page.locator('.cc .mi', { hasText: 'stop for good' }).click(); await page.waitForSelector('.nn-dlg');
+    check('"Say why, or stop for good…" opens the box with both choices', (await page.locator('.nn-dlg .seg button').allInnerTexts()).join('|') === 'Skip this time|Stop for good');
+    await page.keyboard.press('Escape'); await page.waitForTimeout(120);
     // a repeating task: skip this time, or stop for good
     await ask('Read the Bloomberg market wrap');
     check('a repeating task offers "Skip this time" (chosen) and "Stop for good"', (await page.locator('.nn-dlg .seg button').allInnerTexts()).join('|') === 'Skip this time|Stop for good' && (await page.locator('.nn-dlg .seg button.on').innerText()) === 'Skip this time' && (await page.locator('.nn-dlg button[type=submit]').innerText()) === 'Skip this time');
@@ -223,9 +273,26 @@ const only = process.argv[2] || 'all';
     await stat();
     check('an open task has its statuses plus both ways to close', (await page.locator('.pop .mi .tx').allInnerTexts()).join('|') === 'Automatic|Not started|Ongoing|Waiting|Done|Not needed…');
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForTimeout(120);
-    await row('Reply to the survey').locator('.chk').click(); await page.waitForTimeout(200);
+    xy = await tapAt('Reply to the survey'); cd = await card(xy); t = await T('Reply to the survey');
+    check('the cross of a not-needed task asks too: Reopen comes first, nothing is changed yet', !!cd && cd.rows === 'Reopen|Change to done|Change the reason…' && cd.chips === '' && cd.under && !!t && t.checked && t.closedAs === 'notneeded', JSON.stringify(cd));
+    await page.mouse.click(xy[0], xy[1]); await page.waitForTimeout(200);
     t = await T('Reply to the survey');
-    check('the cross in the Closed list reopens a not-needed task', !!t && !t.checked && t.closedAs == null, brief(t));
+    check('a second click on the same spot reopens it', !!t && !t.checked && t.closedAs == null && /Reopened/.test(await page.locator('.toast').last().innerText()), brief(t));
+    await undo('Reopened');
+    t = await T('Reply to the survey');
+    check('undo of a reopen gives the outcome and the reason back', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Too late' && !!t.completedAt, brief(t));
+    await page.locator('.closed-f button', { hasText: 'All' }).click(); await page.waitForTimeout(120);
+    xy = await tapAt('Buy the textbook'); cd = await card(xy);
+    check('the check mark of a done task offers Reopen and the change', !!cd && cd.rows === 'Reopen|Change to not needed…' && cd.under, JSON.stringify(cd));
+    await page.locator('.cc .mi', { hasText: 'Change to not needed' }).click(); await page.waitForSelector('.nn-dlg');
+    check('the box says the task changes from done to not needed', /changes from done to not needed/.test(await page.locator('.nn-dlg p').first().innerText()));
+    await page.locator('.nn-dlg .chip', { hasText: 'Duplicate' }).click(); await submit();
+    t = await T('Buy the textbook');
+    check('done becomes not needed, with the reason', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Duplicate' && t.closedBy === 'you', brief(t));
+    h = await hist('Buy the textbook'); check('the history says the change in words', h.includes('you: Changed to not needed: Duplicate'), h.join(' | '));
+    await undo('Changed to not needed');
+    t = await T('Buy the textbook');
+    check('undo puts it back to done, with its result and who closed it', !!t && t.checked && t.closedAs === 'done' && t.closedWhy === 'Bought the used copy at the campus store' && t.closedBy === 'claude', brief(t));
 
     // deleting is not closing: it asks first
     await nav(page, 'inbox'); const n0 = await size();
@@ -288,13 +355,30 @@ const only = process.argv[2] || 'all';
       await page.locator('.nn-dlg .chip', { hasText: 'Someone else did it' }).tap(); await page.locator('.nn-dlg button[type=submit]').tap(); await page.waitForTimeout(200);
       t = await T('Return the library books');
       check(P + 'one tap on a reason, one on the button: closed as not needed', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Someone else did it', brief(t));
-      // the checkbox, then "Not needed" in its message
-      await page.locator('.task', { hasText: 'Buy a birthday card' }).first().locator('.chk').tap(); await page.waitForTimeout(450);
-      f = await fits('.toast');
-      check(P + 'the message after the checkbox fits and offers both', f.ok && (await page.locator('.toast').last().locator('button').allInnerTexts()).join('|') === 'Undo|Not needed', JSON.stringify(f));
-      await page.locator('.toast').last().locator('button', { hasText: 'Not needed' }).tap(); await page.waitForSelector('.nn-dlg'); await page.locator('.nn-dlg .chip', { hasText: 'Too late' }).tap(); await page.locator('.nn-dlg button[type=submit]').tap(); await page.waitForTimeout(200);
+      // the circle: one tap shows both answers on the circle, a second tap on the same spot means done, a reason is one tap
+      const tapAt = async (c, last) => { const k = last ? page.locator('.task .chk').nth(last) : page.locator('.task', { hasText: c }).first().locator('.chk'); await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 }); if (!last) await k.evaluate(e => e.scrollIntoView({ block: 'center' })); const b = await k.boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2; await page.touchscreen.tap(x, y); await page.waitForSelector('.cc'); await page.waitForTimeout(120); return [x, y]; };
+      const card = xy => page.evaluate(([x, y]) => { const c = document.querySelector('.cc'), f = c.querySelector('.mi').getBoundingClientRect(), i = c.querySelector('.mi .ic').getBoundingClientRect();
+        return { rows: [...c.querySelectorAll('.mi .tx')].map(e => e.textContent).join('|'), first: c.querySelector('.mi .tx').textContent, under: x >= f.left && x <= f.right && y >= f.top && y <= f.bottom, onCircle: Math.abs(i.left + i.width / 2 - x) <= 1, up: !!document.querySelector('.pop.up'), sheet: !!document.querySelector('.pop.sheet'),
+          rowH: Math.min(...[...c.querySelectorAll('.mi')].map(e => e.getBoundingClientRect().height)), chipH: Math.min(...[...c.querySelectorAll('.chip')].map(e => e.getBoundingClientRect().height)), name: c.querySelector('.cc-t').getBoundingClientRect().top < f.top }; }, xy);
+      let xy = await tapAt('Buy a birthday card'), cd = await card(xy); f = await fits('.cc');
       t = await T('Buy a birthday card');
-      check(P + 'done by mistake becomes not needed from that message', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Too late', brief(t));
+      check(P + 'one tap on the circle saves nothing and shows both answers on the circle', !t.checked && cd.rows === 'Done|Not needed' && cd.under && cd.onCircle && !cd.sheet && cd.name, JSON.stringify(cd));
+      check(P + 'the card fits the screen, with lines and reasons big enough to tap', f.ok && cd.rowH >= 44 && cd.chipH >= 32, JSON.stringify(f) + ' ' + JSON.stringify(cd));
+      if (w === 412) await shot(page, 'nn-p-12-circle');
+      await page.touchscreen.tap(xy[0], xy[1]); await page.waitForTimeout(450);
+      t = await T('Buy a birthday card'); f = await fits('.toast');
+      check(P + 'a second tap on the same spot: done', !!t && t.checked && t.closedAs === 'done' && t.closedBy === 'you', brief(t));
+      check(P + 'the message fits and offers Undo only', f.ok && (await page.locator('.toast').last().locator('button').allInnerTexts()).join('|') === 'Undo', JSON.stringify(f));
+      await page.locator('.toast').last().locator('button', { hasText: 'Undo' }).tap(); await page.waitForTimeout(200);
+      await tapAt('Buy a birthday card'); await page.locator('.cc .chip', { hasText: 'Too late' }).tap(); await page.waitForTimeout(450);
+      t = await T('Buy a birthday card');
+      check(P + 'one tap on the circle, one on a reason: not needed, with the reason', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Too late', brief(t));
+      // a task at the bottom edge: the card opens upward and "Done" is still under the finger
+      const lastIx = await page.evaluate(() => { const ks = [...document.querySelectorAll('.task .chk')]; let n = 0; ks.forEach((k, i) => { if (k.getBoundingClientRect().bottom < innerHeight - 70) n = i; }); return n; });
+      xy = await tapAt(null, lastIx); cd = await card(xy); f = await fits('.cc');
+      check(P + 'at the bottom edge the card opens upward and "Done" stays under the finger', cd.up && cd.first === 'Done' && cd.under && cd.onCircle && f.ok && cd.name, JSON.stringify(cd) + ' ' + JSON.stringify(f));
+      await page.touchscreen.tap(w - 20, 80); await page.waitForTimeout(150);
+      check(P + 'a tap outside closes the card and opens nothing', (await page.locator('.cc').count()) === 0 && (await page.locator('.detail').count()) === 0);
       // the tallest version of the box: a repeating task, with a long name
       await page.evaluate(() => { const k = window.__yk, x = [...k.S.tasks.values()].find(v => v.content === 'Read the Bloomberg market wrap'); k.A.updateTask(x.id, { content: 'Read the Bloomberg market wrap and write three lines about what moved the yen and why it matters today' }); k.UI.notNeeded(x.id); });
       await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150); f = await fits('.nn-dlg');

@@ -8,13 +8,16 @@ function PopView({ p, close }) {
   useLayoutEffect(() => {
     const el = ref.current; if (!el || sheet) return;
     const W = window.innerWidth, H = window.innerHeight, w = el.offsetWidth, hh = el.offsetHeight, r = p.rect;
-    let left = p.opts.align === 'right' ? r.right - w : r.left; left = Math.max(8, Math.min(left, W - w - 8));
-    let top = r.bottom + 4; if (top + hh > H - 8) { const up = r.top - hh - 4; top = up >= 8 ? up : Math.max(8, H - hh - 8); }
-    setPos({ left, top });
+    let left = p.opts.align === 'right' ? r.right - w : r.left; left = Math.max(p.opts.over ? 4 : 8, Math.min(left, W - w - (p.opts.over ? 4 : 8)));
+    let top = r.bottom + 4, up = false;
+    if (p.opts.over) {                               // it lies on its anchor: the first line is where the tap was, also when it has to open upward
+      up = r.top + hh > H - 8 && r.bottom - hh >= 8; top = up ? r.bottom - hh : Math.max(8, Math.min(r.top, H - hh - 8));
+    } else if (top + hh > H - 8) { const above = r.top - hh - 4; top = above >= 8 ? above : Math.max(8, H - hh - 8); }
+    setPos({ left, top, up });
   }, []);
   const style = sheet ? null : { left: (pos ? pos.left : -9999) + 'px', top: (pos ? pos.top : -9999) + 'px', width: p.opts.width ? p.opts.width + 'px' : null };
   return html`<div class=${cx('popwrap', sheet && 'sheetwrap')} onMouseDown=${e => { if (e.target === e.currentTarget) close(); }} onClick=${stop}>
-    <div ref=${ref} class=${cx('pop', sheet && 'sheet')} style=${style} role="dialog">${p.render(close, p.rect)}</div></div>`;
+    <div ref=${ref} class=${cx('pop', sheet && 'sheet', pos && pos.up && 'up')} style=${style} role="dialog">${p.render(close, p.rect)}</div></div>`;
 }
 
 function MI({ icon, label, right, onClick, danger, on, close }) {
@@ -29,17 +32,61 @@ function useFocus() { const r = useRef(null); useEffect(() => { if (r.current &&
 function Chk({ t, onClick }) {
   const nn = closedAs(t) === 'notneeded';
   return html`<button class=${cx('chk', 'p' + (t.priority || 4), t.checked && 'on', nn && 'nn')} role="checkbox" aria-checked=${t.checked ? 'true' : 'false'}
-    aria-label=${(nn ? 'Not needed. Reopen: ' : t.checked ? 'Mark as not done: ' : 'Complete: ') + clip(t.content || '', 60)} onClick=${e => { e.stopPropagation(); onClick(e); }}><${Ic} n=${nn ? 'cross' : 'check'} s=${12}/></button>`;
+    aria-haspopup="menu" title=${t.checked ? 'Reopen or change' : 'Done or not needed'}
+    aria-label=${(nn ? 'Not needed. Reopen or change: ' : t.checked ? 'Done. Reopen or change: ' : 'Done or not needed: ') + clip(t.content || '', 60)} onClick=${e => { e.stopPropagation(); onClick(e); }}><${Ic} n=${nn ? 'cross' : 'check'} s=${12}/></button>`;
 }
 /** One line under a closed task's name: why it was not needed, or what came of it. */
 const WhyLine = ({ t }) => (closedWhy(t) ? html`<div class="t-desc t-why">${(closedAs(t) === 'notneeded' ? 'Why: ' : 'Result: ') + closedWhy(t)}</div>` : null);
+/** The close step. A tap on a task's circle saves nothing: it opens this small card on the circle, with both answers at the
+    same time. "Done" lies under the finger (a second tap on the same spot means done), "Not needed" is the next line, and
+    one tap on a ready reason closes the task as not needed with that reason. A closed task gets "Reopen" first. */
+function CloseChoice({ t, close, run }) {
+  const was = useRef(!!(t && t.checked)), ref = useRef(null), gone = !t || !!t.checked !== was.current;
+  useEffect(() => { if (gone) close(); }, [gone]);
+  useEffect(() => { const b = ref.current && ref.current.querySelector('button'); if (b && !isPhone()) b.focus({ preventScroll: true }); }, []);
+  if (gone) return null;
+  const id = t.id, as = closedAs(t), rec = !t.checked && !!(t.due && t.due.recurring && t.due.string), fade = run || (fn => fn());
+  const kids = !t.checked && !rec ? descendants(id).filter(k => !k.checked).length : 0;
+  const rows = t.checked ? [
+    ['r', 'undo', 'Reopen', () => A.reopenTask(id, true)],
+    as === 'done' ? ['n', 'notneeded', 'Change to not needed…', () => UI.notNeeded(id)] : ['d', 'done', 'Change to done', () => A.closeTask(id, 'done')],
+  ] : rec ? [
+    ['d', 'done', 'Done this time', () => { if (!A.nextRound(id, 'done')) A.closeTask(id, 'done'); }],
+    ['n', 'notneeded', 'Skip this time', () => { if (!A.nextRound(id, 'skip')) A.closeTask(id, 'notneeded'); }],
+  ] : [
+    ['d', 'done', 'Done', () => fade(() => A.closeTask(id, 'done'))],
+    ['n', 'notneeded', 'Not needed', () => fade(() => A.closeTask(id, 'notneeded'))],
+  ];
+  const more = t.checked ? (as === 'notneeded' ? 'Change the reason…' : null) : rec ? 'Say why, or stop for good…' : null;
+  const pick = fn => e => { if (e) e.stopPropagation(); close(); fn(); };
+  const onKey = e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = String(e.key || '').toLowerCase(), r = rows.find(x => x[0] === k);
+    if (r) { e.preventDefault(); e.stopPropagation(); pick(r[3])(); return; }
+    if (k !== 'arrowdown' && k !== 'arrowup') return;
+    const bs = [...ref.current.querySelectorAll('button')], i = bs.indexOf(document.activeElement); e.preventDefault();
+    if (bs.length) bs[(i + (k === 'arrowdown' ? 1 : -1) + bs.length) % bs.length].focus();
+  };
+  return html`<div class="cc" ref=${ref} role="menu" aria-label=${t.checked ? 'Reopen or change' : 'Done or not needed'} onKeyDown=${onKey}>
+    <div class="cc-t">${plainText(titleOf(t)) || 'This task'}</div>
+    ${rows.map(([k, icon, label, fn]) => html`<button key=${k} class="mi" role="menuitem" onClick=${pick(fn)}><span class="ic"><${Ic} n=${icon} s=${18}/></span><span class="tx">${label}</span><span class="rt only-d"><span class="kbd">${k.toUpperCase()}</span></span></button>`)}
+    ${more ? html`<button class="mi cc-more" role="menuitem" onClick=${pick(() => UI.notNeeded(id))}><span class="ic"></span><span class="tx">${more}</span></button>` : null}
+    ${t.checked || rec ? null : html`<div class="cc-why">
+      <div class="cc-lb">Not needed because</div>
+      <div class="chips">${CLOSE_REASONS.map(r => html`<button key=${r} class="chip" onClick=${pick(() => fade(() => A.closeTask(id, 'notneeded', r)))}>${r}</button>`)}<button class="chip" onClick=${pick(() => UI.notNeeded(id))}>Other…</button></div>
+      ${kids ? html`<div class="cc-note">${'Also closes its ' + kids + (kids === 1 ? ' open sub-task.' : ' open sub-tasks.')}</div>` : null}</div>`}
+  </div>`;
+}
+/** Opens the close step on a circle. `run` lets the row fade before the task leaves the list. */
+function askClose(e, t, run) {
+  const r = e.currentTarget.getBoundingClientRect(), x = (r.left + r.right) / 2, h = isPhone() ? 44 : 36, name = 26;   // heights of a line of the card and of its name line (see .cc in the styles)
+  const y = e.clientY > 0 ? Math.max(r.top - 12, Math.min(e.clientY, r.bottom + 12)) : (r.top + r.bottom) / 2;          // a key press gives no pointer position
+  UI.pop({ left: x - 22, right: x - 22, top: y - h / 2 - 4 - name, bottom: y + h / 2 + 4 }, close => html`<${CloseChoice} t=${S.tasks.get(t.id)} close=${close} run=${run}/>`, { noSheet: true, over: true });
+}
 function useComplete(t) {
   const [going, setGoing] = useState(false);
-  const go = () => {
-    if (t.checked || (t.due && t.due.recurring)) { A.toggleTask(t.id); return; }
-    setGoing(true); setTimeout(() => { A.toggleTask(t.id); setGoing(false); }, 240);
-  };
-  return [going, go];
+  const fade = fn => { setGoing(true); setTimeout(() => { fn(); setGoing(false); }, 240); };
+  return [going, e => { if (!going) askClose(e, t, fade); }];
 }
 
 function Meta({ t, showProj, showQ, noDate }) {
@@ -85,7 +132,7 @@ function closeItems(t, close) {
   if (t.checked) return html`
     <${MI} icon="done" label="Done" on=${as === 'done'} close=${close} onClick=${() => as !== 'done' && A.closeTask(t.id, 'done')}/>
     <${MI} icon="notneeded" label=${as === 'notneeded' ? 'Not needed: change the reason…' : 'Not needed…'} on=${as === 'notneeded'} close=${close} onClick=${() => UI.notNeeded(t.id)}/>
-    <${MI} icon="undo" label="Reopen" close=${close} onClick=${() => A.reopenTask(t.id)}/>`;
+    <${MI} icon="undo" label="Reopen" close=${close} onClick=${() => A.reopenTask(t.id, true)}/>`;
   return html`
     <${MI} icon="done" label="Done" close=${close} onClick=${() => A.toggleTask(t.id)}/>
     <${MI} icon="notneeded" label="Not needed…" close=${close} onClick=${() => UI.notNeeded(t.id)}/>`;

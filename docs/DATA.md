@@ -86,7 +86,7 @@ What the database does about it (a trigger on `public.docs`, the same for every 
 - It refuses a merge aimed at a task id that does not exist (it would add an empty task and leave the real one open). Check the id.
 - It stays on. Since 25 Dec 2026 a second rule (the event trigger `gsd_guard_lock`) refuses any command that disables, drops or changes the trigger, and the trigger fires in every session mode. That day a session had switched it off for one statement and hidden every closed task. Never try this, and never look for another way around a refusal.
 - It fills in `closedBy` and `completedAt`. When you reopen a task (`{"checked": false}`) it clears all four fields.
-- It never refuses him: in the app the checkbox means done, and "Not needed" asks for a reason he may skip. So a task closed as not needed with no `closedWhy` was closed by him.
+- It never refuses him: in the app the circle on a task asks "Done" or "Not needed" in one step (since 25 Dec 2026), with ready reasons he may skip. So a task closed as not needed with no `closedWhy` was closed by him.
 
 How to decide:
 

@@ -175,7 +175,8 @@ const A = {
     all.forEach(x => del('tasks', x.id)); noteGone(linked, true);
     UI.toast(all.length > 1 ? all.length + ' tasks deleted' : 'Task deleted', () => { all.forEach(x => put('tasks', x.id, x)); noteGone(linked, false); });
   },
-  /** The checkbox: reopens a closed task, moves a repeating task to its next date, closes any other task as done. */
+  /** "Done" in a menu: moves a repeating task to its next date, closes any other task as done (and reopens a closed one).
+      The circle on a task does not call this: it asks first (CloseChoice). */
   toggleTask(id) {
     const t = S.tasks.get(id); if (!t) return;
     if (t.checked) { A.reopenTask(id); return; }
@@ -215,11 +216,14 @@ const A = {
     const f = { checked: true, completedAt: nowIso(), closedAs: as, closedWhy: why, closedBy: 'you' };
     all.forEach(k => A.updateTask(k.id, f));
     UI.toast(as === 'notneeded' ? (n > 1 ? n + ' tasks closed as not needed' : 'Closed as not needed') : n + (n > 1 ? ' tasks completed' : ' task completed'),
-      () => all.forEach(k => A.reopenTask(k.id)), 'Undo', as === 'done' ? { label: 'Not needed', fn: () => UI.notNeeded(id) } : null);
+      () => all.forEach(k => A.reopenTask(k.id)));
   },
-  reopenTask(id) {
-    const t = S.tasks.get(id);
-    if (t && t.checked) A.updateTask(id, { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null });
+  /** say: show "Reopened" with an Undo that gives the outcome, the reason and the closing time back. */
+  reopenTask(id, say) {
+    const t = S.tasks.get(id); if (!t || !t.checked) return;
+    const was = { checked: true, completedAt: t.completedAt || null, closedAs: closedAs(t), closedWhy: t.closedWhy || null, closedBy: t.closedBy || null };
+    A.updateTask(id, { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null });
+    if (say) UI.toast('Reopened', () => A.updateTask(id, was));
   },
   /** Move a task (and its subtasks) to a project, section or parent, optionally before another task. */
   moveTask(id, to) {

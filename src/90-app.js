@@ -56,7 +56,7 @@ function SearchModal({ close }) {
     navs.filter(n => hit(n[0])).forEach(([l, v, ic]) => items.push({ icon: html`<${Ic} n=${ic} s=${18}/>`, label: 'Go to ' + l, fn: () => go(v) }));
     I.projects.filter(p => hit(p.name)).forEach(p => items.push({ icon: html`<${Hash} color=${p.color} s=${18}/>`, label: p.name, right: 'Project', fn: () => go('project', p.id) }));
     labelList().filter(l => hit(l.name)).forEach(l => items.push({ icon: html`<${Ic} n="tag" s=${18}/>`, label: l.name, right: 'Label', fn: () => go('label', l.id) }));
-    const all = [...S.tasks.values()], seen = new Set(), add = t => { if (seen.has(t.id) || seen.size >= 40) return; seen.add(t.id); items.push({ icon: html`<${Chk} t=${t} onClick=${() => A.toggleTask(t.id)}/>`, label: titleOf(t), right: projName(t.projectId), done: t.checked, fn: () => UI.openTask(t.id) }); };
+    const all = [...S.tasks.values()], seen = new Set(), add = t => { if (seen.has(t.id) || seen.size >= 40) return; seen.add(t.id); items.push({ icon: html`<${Chk} t=${t} onClick=${e => askClose(e, t)}/>`, label: titleOf(t), right: projName(t.projectId), done: t.checked, fn: () => UI.openTask(t.id) }); };
     all.filter(t => !t.checked && hit(t.content)).forEach(add);
     all.filter(t => !t.checked && hit((t.content || '') + ' ' + (t.description || '') + ' ' + (t.labels || []).join(' ') + ' ' + (t.comments || []).map(c => c.content).join(' '))).forEach(add);
     all.filter(t => t.checked && hit(t.content)).forEach(add);
@@ -197,7 +197,7 @@ function SettingsModal({ section, close }) {
         ${sorting ? html`<span class="note">${sorting.msg}</span>` : null}</div>
 
       <h3 id="set-todoist">Todoist</h3>
-      <p>${GSD ? 'Tasks that are still created in Todoist are copied here by Claude in the nightly review. It only reads Todoist: nothing there is changed or deleted, and tasks you deleted here stay deleted.'
+      <p>${GSD ? 'Your Todoist tasks were copied here when this app started. Nothing is copied from Todoist any more: new tasks are added here, by you or by Claude. Nothing in Todoist was changed or deleted.'
         : 'Brings in tasks that exist in Todoist and not here, with their comments. It only reads: nothing in Todoist is changed or deleted. Tasks you deleted here stay deleted.'}</p>
       <div class="row" style=${GSD ? { display: 'none' } : null}>${S.caps.mcp ? html`<button class="btn sec" disabled=${!!(pull && pull.busy)} onClick=${doPull}>${pull && pull.busy ? html`<span class="spin"></span>` : html`<${Ic} n="sync" s=${16}/>`}Pull new tasks from Todoist</button>` : html`<span class="note">Connectors are not available in this view. Open the page on claude.ai to use this.</span>`}
         ${pull ? html`<span class="note" style=${pull.err ? { color: 'var(--p1)' } : null}>${pull.msg}</span>` : st.todoistPulledAt ? html`<span class="note">Last pulled ${fmtStamp(st.todoistPulledAt)}</span>` : null}</div>
