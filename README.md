@@ -48,7 +48,7 @@ Publishing the Claude page: publish `dist/index.html` to the existing artifact, 
 Every closed task says how it left: `closedAs` is `done` or `notneeded`, `closedWhy` is one line (why it was not needed, or what came of it), `closedBy` is `you` or `claude`.
 
 - **In the app:** the checkbox means done. "Not needed" is in the task menu (right-click on a computer, long press on a phone, or the three dots on the task screen), in the message that appears after the checkbox, and in the Status row. It offers ready reasons (Plan changed, Solved itself, Someone else did it, Too late, Duplicate) and a text field, and all of it can be skipped. A repeating task is skipped for this time or stopped for good. Delete asks first, because deleting records nothing.
-- **In the database:** a trigger on `public.docs` holds every other writer (Claude sessions, scheduled tasks) to the same format: no close without `closedAs`, no `notneeded` without a reason, no erasing. The app is never refused. Details for sessions are in the [data guide](docs/DATA.md).
+- **In the database:** a trigger on `public.docs` holds every other writer (Claude sessions, scheduled tasks) to the same format: no close without `closedAs`, no `notneeded` without a reason, no erasing. A second rule (the event trigger `gsd_guard_lock`) refuses any command that switches the first one off, changes it or removes it. The app is never refused. Details for sessions are in the [data guide](docs/DATA.md).
 - **Closed** (the old "Completed" view, same address `#completed`) lists everything that left, with filters for Done and Not needed.
 
 ## Database

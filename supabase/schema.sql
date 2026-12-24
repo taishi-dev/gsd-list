@@ -19,7 +19,7 @@ create table if not exists public.docs (
   constraint docs_data_ok check (jsonb_typeof(data) = 'object')
 );
 create index if not exists docs_updated_at_idx on public.docs (updated_at);
-comment on table public.docs is 'GSD list documents. col = collection, id = document id, data = the document. HOW A TASK LEAVES THE LIST: it is closed with an outcome, never erased. Merge {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"} into data. closedWhy is required for "notneeded" (why it is not needed, also for a duplicate or a mistake) and optional for "done" (the result). completedAt and closedBy are filled in by the database. Never set deleted on a task and never delete a task row: only the owner erases, in the app. To reopen a task, merge {"checked": false}. A closed task without closedAs was closed before 2026-12-22, when the outcome was not recorded yet: do not guess one.';
+comment on table public.docs is 'GSD list documents. col = collection, id = document id, data = the document. HOW A TASK LEAVES THE LIST: it is closed with an outcome, never erased. Merge {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"} into data. closedWhy is required for "notneeded" (why it is not needed, also for a duplicate or a mistake) and optional for "done" (the result). completedAt and closedBy are filled in by the database. Never set deleted on a task and never delete a task row: only the owner erases, in the app. "Remove it" or "take it off the list" means: close it with its outcome (a closed task is off his list and stays under Closed). Never switch off, drop or change the triggers and functions that keep this rule, not even for one statement. To reopen a task, merge {"checked": false}. Every closed task has closedAs: if you meet one without it, do not guess an outcome, ask him.';
 
 create or replace function private.gsd_touch() returns trigger
 language plpgsql set search_path = '' as $$
@@ -44,6 +44,7 @@ create or replace trigger docs_touch before insert or update on public.docs
 --   It also refuses to add a task without "content": that is what a merge aimed at a mistyped id would do.
 -- Reopening a task (checked = false) clears closedAs, closedWhy, closedBy and completedAt.
 -- A closed task without closedAs was closed before this rule existed. It can still be edited, and labelled later.
+-- (All of them were labelled by 25 Dec 2026.)
 create or replace function private.gsd_task_close_guard() returns trigger
 language plpgsql set search_path = '' as $$
 declare
@@ -53,11 +54,12 @@ declare
   is_checked boolean;
   old_as text; old_why text;
   as_ text; why text;
+  stay constant text := 'This rule is Taishi''s own: never switch it off, change it or work around it. "Remove it" or "take it off the list" means: close it with its outcome. A closed task is off his list and stays readable under Closed. Only he erases a task, himself, in the app.';
   how constant text := 'To close a task, merge into data: {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"}. closedWhy is required for "notneeded" (why it is not needed) and optional for "done" (the result). Example: {"checked": true, "closedAs": "notneeded", "closedWhy": "Plan changed: taking the train instead"}. completedAt is filled in when left out. The rules are in the comment on table public.docs.';
 begin
   if tg_op = 'DELETE' then
     if old.col = 'tasks' and not app then
-      raise exception 'GSD list: task rows are never deleted. A task that is not needed (also a duplicate or a mistake) is closed as "notneeded" with the reason. %', how using errcode = 'P0001';
+      raise exception 'GSD list: task rows are never deleted. A task that is not needed (also a duplicate or a mistake) is closed as "notneeded" with the reason. % %', how, stay using errcode = 'P0001';
     end if;
     return old;
   end if;
@@ -77,7 +79,7 @@ begin
     old_why := nullif(btrim(coalesce(old.data ->> 'closedWhy', '')), '');
   end if;
   if new.deleted and not app and (is_new or not old.deleted) then
-    raise exception 'GSD list: a session never erases a task (deleted = true); only the owner does, in the app. A task that is not needed (also a duplicate or a mistake) is closed as "notneeded" with the reason. %', how using errcode = 'P0001';
+    raise exception 'GSD list: a session never erases a task (deleted = true); only the owner does, in the app. A task that is not needed (also a duplicate or a mistake) is closed as "notneeded" with the reason. % %', how, stay using errcode = 'P0001';
   end if;
   is_checked := coalesce((new.data -> 'checked') = 'true'::jsonb, false);
   as_ := new.data ->> 'closedAs';
@@ -145,6 +147,8 @@ begin
 end $$;
 create or replace trigger docs_close_guard before insert or update or delete on public.docs
   for each row execute function private.gsd_task_close_guard();
+-- "always": the rule also fires for a session that sets session_replication_role (see "the rule stays on" at the end).
+alter table public.docs enable always trigger docs_close_guard;
 
 -- ---------------------------------------------------------------- the single owner
 create table if not exists private.gsd_owner (
@@ -349,3 +353,36 @@ grant execute on function public.gsd_claim_owner(text, text, text) to anon, auth
 -- The private tables are only reached through the functions above.
 alter table private.gsd_owner enable row level security;
 alter table private.gsd_setup enable row level security;
+
+-- ---------------------------------------------------------------- the rule stays on
+-- On 25 Dec 2026 a Claude session switched docs_close_guard off for one statement and hid every closed task.
+-- Since then an event trigger refuses any command that leaves that trigger switched off, changed or removed, and the
+-- trigger itself fires always. He is not affected: he erases a task in the app, which the rule never refuses.
+-- This section comes last on purpose: everything above has to exist before the lock looks for it.
+create or replace function private.gsd_guard_lock() returns event_trigger
+language plpgsql set search_path = '' as $$
+begin
+  -- a harmless way to check that the lock is active: set gsd.lock_selftest to 'on' for one transaction, run any
+  -- schema command (a comment will do) and see this refusal
+  if coalesce(current_setting('gsd.lock_selftest', true), '') = 'on' then
+    raise exception 'GSD list: lock self-test. The lock is active.' using errcode = 'P0001';
+  end if;
+  if not exists (
+    select 1
+    from pg_catalog.pg_trigger t
+    join pg_catalog.pg_class c on c.oid = t.tgrelid
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relname = 'docs' and t.tgname = 'docs_close_guard' and not t.tgisinternal
+      and t.tgenabled in ('O', 'A')      -- switched on
+      and t.tgtype = 31                  -- before insert or update or delete, for each row
+      and t.tgqual is null               -- no "when" that would let rows through
+      and t.tgfoid = pg_catalog.to_regprocedure('private.gsd_task_close_guard()')
+  ) then
+    raise exception 'GSD list: this command would leave the rule "docs_close_guard" on public.docs switched off, changed or removed, so it is refused. The rule is Taishi''s own (21 Dec 2026): a session never erases a task, it closes it as "done" or "notneeded". Do not look for another way around it. If he asked you to remove or erase tasks: close them with their outcome (a closed task is off his list and stays under Closed), or tell him that only he erases, himself, in the app.' using errcode = 'P0001';
+  end if;
+end $$;
+do $$ begin
+  if not exists (select 1 from pg_catalog.pg_event_trigger where evtname = 'gsd_guard_lock') then
+    create event trigger gsd_guard_lock on ddl_command_end execute function private.gsd_guard_lock();
+  end if;
+end $$;

@@ -47,10 +47,11 @@ on conflict (col, id) do update set data = public.gsd_jsonb_merge(public.docs.da
 Rules:
 
 1. Read before you write. Merge with `gsd_jsonb_merge` (objects merge key by key, arrays and plain values replace). Never write `data = '{...}'` on an existing row.
-2. A task leaves the list in one way only: you close it and say whether it is **done** or **not needed** (next section). Never delete a task row and never set `deleted`: the database refuses both. Never reopen a task he closed unless he asks.
-3. Never change a task whose `eis.by` is `"user"`: he placed it by hand.
-4. Task text follows his rules: `**What:**`, `**Why it helps you:**`, `**Steps:**`, `**Official site:**`, links as `[Label](URL)`, no em dashes, no passwords or codes.
-5. Use Asia/Tokyo for dates you write into text. Timestamps are ISO strings in UTC.
+2. A task leaves the list in one way only: you close it and say whether it is **done** or **not needed** (next section). Never delete a task row and never set `deleted`: the database refuses both. Never reopen a task he closed unless he asks. "Take it off the list", "remove it" and "clear it" all mean: close it with its outcome. A closed task is already off his list and stays readable under Closed.
+3. Never switch off, drop or change the database rules of this app (the triggers on `public.docs`, the functions in `private` and `public`), not even for one statement and not even when he asks you to erase something. If he wants tasks erased, he does that himself in the app (Delete on the task). If you think a rule is wrong, tell him in the chat and leave it as it is.
+4. Never change a task whose `eis.by` is `"user"`: he placed it by hand.
+5. Task text follows his rules: `**What:**`, `**Why it helps you:**`, `**Steps:**`, `**Official site:**`, links as `[Label](URL)`, no em dashes, no passwords or codes.
+6. Use Asia/Tokyo for dates you write into text. Timestamps are ISO strings in UTC.
 
 ## How a task leaves the list: done or not needed
 
@@ -83,6 +84,7 @@ What the database does about it (a trigger on `public.docs`, the same for every 
 
 - It refuses a close that does not say `closedAs`, a `"notneeded"` without `closedWhy`, any value other than the two, `deleted = true` on a task, and deleting a task row. The error message says what to write instead. Fix the statement and run it again: there is no way around the rule and none is needed.
 - It refuses a merge aimed at a task id that does not exist (it would add an empty task and leave the real one open). Check the id.
+- It stays on. Since 25 Dec 2026 a second rule (the event trigger `gsd_guard_lock`) refuses any command that disables, drops or changes the trigger, and the trigger fires in every session mode. That day a session had switched it off for one statement and hidden every closed task. Never try this, and never look for another way around a refusal.
 - It fills in `closedBy` and `completedAt`. When you reopen a task (`{"checked": false}`) it clears all four fields.
 - It never refuses him: in the app the checkbox means done, and "Not needed" asks for a reason he may skip. So a task closed as not needed with no `closedWhy` was closed by him.
 
@@ -96,7 +98,7 @@ How to decide:
 - **Sub-tasks** do not follow their parent in the database. Close each open sub-task yourself, with its own outcome.
 - **A repeating task** (`due.recurring` is true) is not closed when one round is over. Move `due.date` to the next date, and add a log entry: `Done this round: ...` or `Not needed this time: ...`. Close it (as not needed, with the reason) only when the whole habit stops.
 
-Tasks closed before 22 Dec 2026 (the day the database started to enforce this) mostly have no `closedAs`: nobody recorded the outcome then. The app shows them as done. Do not guess an outcome for them. If the task's own log or notes prove one, you may add it, with a log entry that names the proof (19 of them were labelled that way on 22 Dec 2026).
+Every closed task has a `closedAs` since 25 Dec 2026. The tasks closed before 22 Dec 2026 (the day the database started to enforce this) had none at first: 19 were labelled from their own log on 22 Dec, and the other 122 were marked done on 25 Dec 2026, when he said that every old task was done (each of them has a log entry that says so). If you ever meet a closed task without `closedAs`, do not guess an outcome: ask him.
 
 In the app he sees all of this under **Closed** (filters: All, Done, Not needed), on each closed task ("Not needed · 8 Nov 15:00 · by Claude" and the line with the reason), and in the task's history.
 

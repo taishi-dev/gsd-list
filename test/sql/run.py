@@ -329,5 +329,41 @@ def run():
     out2, err2, rc2 = psql("select public.gsd_import('%s', '%s'::jsonb)" % (tok, q([{'col': 'tasks', 'id': 'i101', 'data': {'content': 'Imported, no outcome', 'checked': True}}])), role='anon')
     check('an import brings closed tasks in with their outcome, and not without', rc == 0 and row('i100')['d']['closedAs'] == 'done' and rc2 != 0 and 'without saying' in err2 and row('i101') is None, out + err + err2)
 
+    # ---- the rule stays on: no session can switch it off (on 25 Dec 2026 one did, and hid every closed task)
+    state = lambda: psql("select tgenabled::text || '/' || tgtype::text from pg_trigger where tgrelid = 'public.docs'::regclass and tgname = 'docs_close_guard' and not tgisinternal")[0]
+    hidden = lambda: psql("select count(*) from public.docs where col = 'tasks' and deleted")[0]
+    LOCK = 'switched off, changed or removed'
+    out, err, rc = psql("select count(*) from pg_event_trigger where evtname = 'gsd_guard_lock' and evtenabled <> 'D'")
+    check('the rule fires always, and its lock is installed once', state() == 'A/31' and out == '1', state() + ' ' + out + err)
+    h0 = hidden()
+    out, err, rc = psql("alter table public.docs disable trigger docs_close_guard")
+    check('a session cannot switch the rule off', rc != 0 and LOCK in err and 'Do not look for another way around it' in err and state() == 'A/31', err)
+    out, err, rc = psql("alter table public.docs disable trigger all")
+    out2, err2, rc2 = psql("alter table public.docs disable trigger user")
+    check('... also not together with the other triggers', rc != 0 and LOCK in err and rc2 != 0 and LOCK in err2 and state() == 'A/31', err + err2)
+    out, err, rc = psql("alter table public.docs enable replica trigger docs_close_guard")
+    check('... or make it fire for replicas only', rc != 0 and LOCK in err and state() == 'A/31', err)
+    out, err, rc = psql("drop trigger docs_close_guard on public.docs")
+    check('... or remove it', rc != 0 and LOCK in err and state() == 'A/31', err)
+    out, err, rc = psql("drop function private.gsd_task_close_guard() cascade")
+    check('... or drop the function it runs', rc != 0 and LOCK in err and state() == 'A/31', err)
+    out, err, rc = psql("create or replace trigger docs_close_guard before insert on public.docs for each row execute function private.gsd_task_close_guard()")
+    out2, err2, rc2 = psql("create or replace trigger docs_close_guard before insert or update or delete on public.docs for each row when (false) execute function private.gsd_task_close_guard()")
+    check('... or swap it for a weaker one', rc != 0 and LOCK in err and rc2 != 0 and LOCK in err2 and state() == 'A/31', err + err2)
+    out, err, rc = psql("begin; alter table public.docs disable trigger docs_close_guard; update public.docs set deleted = true where col = 'tasks' and (data ->> 'checked') = 'true'; alter table public.docs enable trigger docs_close_guard; commit;")
+    check('the statement of 25 Dec 2026 is refused as a whole and hides nothing', rc != 0 and LOCK in err and hidden() == h0 and state() == 'A/31', err + ' hidden ' + hidden() + ' was ' + h0)
+    out, err, rc = psql("set session_replication_role = replica; update public.docs set deleted = true where col = 'tasks' and id = 'c1'")
+    check('the replica setting does not get past the rule', rc != 0 and 'never erases a task' in err and row('c1')['x'] is False, err)
+    out, err, rc = psql("update public.docs set deleted = true where col = 'tasks' and id = 'c1'")
+    out2, err2, rc2 = psql("delete from public.docs where col = 'tasks' and id = 'c1'")
+    check('a refused erase says what "remove it" means and that the rule stays', rc != 0 and rc2 != 0 and all('never switch it off' in e and 'close it with its outcome' in e and 'Only he erases' in e for e in (err, err2)), err + err2)
+    out, err, rc = psql("create table public.zz_lock_probe (a int); comment on table public.zz_lock_probe is 'x'; alter table public.zz_lock_probe add column b int; drop table public.zz_lock_probe")
+    check('other schema changes still work', rc == 0, err)
+    out, err, rc = psql("begin; set local gsd.lock_selftest = 'on'; comment on function private.gsd_guard_lock() is 'x'; rollback;")
+    check('the lock can be checked without touching the rule', rc != 0 and 'lock self-test' in err and state() == 'A/31', err)
+    res, err = apply([{'op': 'remove', 'col': 'tasks', 'id': 'a-empty'}])
+    check('he can still erase a task in the app', res and res['rows'][0]['deleted'] is True, json.dumps(res) + err)
+
+
 
 main()
