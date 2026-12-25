@@ -49,23 +49,38 @@ eq('every mon at 20:00', p('every mon at 20:00'), '2026-11-16 20:00 every mon at
 eq('every other week', p('every other week'), '2026-11-10 every other week'); eq('every other fri', p('every other fri'), '2026-11-13 every other fri');
 eq('every day starting dec 1', p('every day starting dec 1'), '2026-12-01 every day starting dec 1');
 eq('until', D.parse('every day until nov 12', { today: T }).recur.until, '2026-11-12');
-eq('for 2 weeks', D.parse('every day for 2 weeks', { today: T }).recur.until, '2026-11-24');
+eq('for 2 weeks', D.parse('every day for 2 weeks', { today: T }).recur.until, '2026-11-23');   // 14 days: the 10th to the 23rd
 // An end typed in words that depend on the day is kept as its date: the wording is read again on every later day, and an
 // end that moved along with the days would never come.
 const end = w => { const v = D.parse(w, { today: T }); return v.string + ' | ' + D.spec(v.string, { today: '2026-11-20' }).until; };
-eq('for 3 days: the end is kept as a date', end('every day for 3 days'), 'every day until 2026-11-13 | 2026-11-13');
+eq('for 3 days: the end is kept as a date, the third day', end('every day for 3 days'), 'every day until 2026-11-12 | 2026-11-12');
 eq('until a weekday', end('every day until friday'), 'every day until 2026-11-13 | 2026-11-13');
 eq('until tomorrow', end('every day until tomorrow'), 'every day until 2026-11-11 | 2026-11-11');
 eq('until a day without a year', end('every day until nov 10'), 'every day until 2026-11-10 | 2026-11-10');
 eq('until a full date stays as typed', end('every mon until 2026-12-01'), 'every mon until 2026-12-01 | 2026-12-01');
 eq('a time after the end stays', D.parse('every day until fri at 9', { today: T }).string, 'every day until 2026-11-13 at 9');
 eq('a time before the end stays', D.parse('every day at 9 until fri', { today: T }).string, 'every day at 9 until 2026-11-13');
-eq('a start and a length', D.parse('every 2 weeks starting fri for 2 months', { today: T }).string, 'every 2 weeks starting fri until 2027-01-13');
+eq('a start and a length', D.parse('every 2 weeks starting fri for 2 months', { today: T }).string, 'every 2 weeks starting fri until 2027-01-12');
 eq('two ends: the last one counts, written once', D.parse('every day for 3 days until dec 1', { today: T }).string, 'every day until 2026-12-01');
 eq('no end: the wording is untouched', D.parse('every day at 9am', { today: T }).string, 'every day at 9am');
 eq('the series is over after its end', D.next(D.spec('every day until 2026-11-13', { today: '2026-11-13' }), '2026-11-13', '2026-11-13'), null);
 eq('and not before it', D.next(D.spec('every day until 2026-11-13', { today: '2026-11-12' }), '2026-11-12', '2026-11-12'), '2026-11-13');
-eq('the end inside a task name keeps its place', D.scan('Take the medicine every day for 3 days', { today: T }).map(m => m.value.string + ' @' + m.start + '-' + m.end).join(), 'every day until 2026-11-13 @18-38');
+eq('the end inside a task name keeps its place', D.scan('Take the medicine every day for 3 days', { today: T }).map(m => m.value.string + ' @' + m.start + '-' + m.end).join(), 'every day until 2026-11-12 @18-38');
+// A length counts the times it names, from the first date of the series, whatever the order of the words. An end typed as
+// a weekday that would lie before the first date is the one after it.
+const rounds = w => { const v = D.parse(w, { today: T }), sp = D.spec(v.string, { today: T }); let d = v.date, out = [d]; for (let g = 0; g < 40; g++) { const nx = D.next(sp, d, d); if (!nx) break; out.push(nx); d = nx; } return v.string + ' | ' + out.map(x => x.slice(5)).join(' '); };
+eq('for 3 days is three times', rounds('every day for 3 days'), 'every day until 2026-11-12 | 11-10 11-11 11-12');
+eq('for 1 day is once', rounds('every day for 1 day'), 'every day until 2026-11-10 | 11-10');
+eq('every week for 2 weeks is twice', rounds('every week for 2 weeks'), 'every week until 2026-11-23 | 11-10 11-17');
+eq('every month for 2 months is twice', rounds('every month for 2 months'), 'every month until 2027-01-09 | 11-10 12-10');
+eq('a weekday for 3 weeks is three times, from its first date', rounds('every mon for 3 weeks'), 'every mon until 2026-12-06 | 11-16 11-23 11-30');
+eq('a length typed before the start counts from the start', rounds('every day for 5 days from dec 1'), 'every day until 2026-12-05 from dec 1 | 12-01 12-02 12-03 12-04 12-05');
+eq('and typed after it', rounds('every day from dec 1 for 5 days'), 'every day from dec 1 until 2026-12-05 | 12-01 12-02 12-03 12-04 12-05');
+eq('a start next week and an end on a weekday: the weekday after the start', rounds('every day starting monday until friday'), 'every day starting monday until 2026-11-20 | 11-16 11-17 11-18 11-19 11-20');
+eq('the same with the words the other way round', rounds('every day until friday starting monday'), 'every day until 2026-11-20 starting monday | 11-16 11-17 11-18 11-19 11-20');
+eq('a start this week leaves the weekday where it is', rounds('every day starting thursday until friday'), 'every day starting thursday until 2026-11-13 | 11-12 11-13');
+eq('an end typed as a full date before the start stays as typed', rounds('every day until 2026-11-05 starting monday'), 'every day until 2026-11-05 starting monday | 11-16');
+eq('such a wording reads the same in the middle of the series', D.spec('every day starting monday until 2026-11-20', { today: '2026-11-18' }).until, '2026-11-20');
 eq('every! 3 days', D.parse('every! 3 days', { today: T }).recur.fromCompletion, true);
 eq('毎日', p('毎日'), '2026-11-10 毎日'); eq('毎年4月10日', p('毎年4月10日'), '2027-04-10 毎年4月10日'); eq('毎週月曜', p('毎週月曜'), '2026-11-16 毎週月曜'); eq('毎月15日', p('毎月15日'), '2026-11-15 毎月15日');
 eq('not a date', p('buy milk'), null); eq('trailing text', p('tomorrow buy milk'), null); eq('no date', D.parse('no date', { today: T }), { none: true });

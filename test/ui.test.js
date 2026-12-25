@@ -1375,6 +1375,75 @@ const only = process.argv[2] || 'all';
         check(P + 'no page errors (Upcoming)', errs.length === 0, errs.slice(0, 6).join('\n     '));
         await ctx.close();
       }
+      // What the fourth independent check found about placing.
+      // (a) A card on a circle at the lower edge reaches a few px below the window (the placing rule lets it, so that its
+      //     line stays under the pointer). A resize event that changes nothing leaves it, and the second click saves "Done".
+      {
+        const { ctx, page, errs } = await mk(1280, 400, false), { point, T, place, look, undo } = tools(page, false);
+        const c = await place(PLAIN, -9), y = 398; await point(c.x, y); await page.waitForSelector('.cc'); await page.waitForTimeout(120); const l = await look([c.x, y]);
+        await page.evaluate(() => window.dispatchEvent(new Event('resize'))); await page.waitForTimeout(150); const still = await page.locator('.cc').count();
+        if (still) await point(c.x, y); await page.waitForTimeout(450); const t = await T(PLAIN);
+        check('a card that reaches a few px below the window (circle at the lower edge): a resize event that changes nothing leaves it, and the second click saves "Done"', !!l && l.up && l.bottom > 400 && l.under === 'Done' && still === 1 && t.checked && t.as === 'done', JSON.stringify(l) + ' still ' + still + ' ' + JSON.stringify(t));
+        await undo(); check('no page errors (card at the lower edge)', errs.length === 0, errs.slice(0, 6).join('\n     ')); await ctx.close();
+      }
+      // (b) A scrolling card with its head below the lines (low window, circle under the top bar): every line that gets
+      //     the keyboard is brought into the card and never lies under the head.
+      for (const [w, hgt, touch] of [[412, 300, true], [1280, 260, false]]) {
+        const { ctx, page, errs } = await mk(w, hgt, touch), { point, place } = tools(page, touch), P = (touch ? 'touch ' : 'mouse ') + w + 'x' + hgt + ': ';
+        await page.evaluate(([a, s]) => { const k = window.__yk, id = [...k.S.tasks.values()].find(v => v.content === a).id; k.A.updateTask(id, { due: { date: null, time: null, string: s, recurring: true } }); }, [PAR, LONG]); await page.waitForTimeout(200);
+        const bar = await page.evaluate(() => { const t = document.querySelector('.topbar'); return t ? Math.round(t.getBoundingClientRect().bottom) : 56; });
+        const c = await place(PAR, bar + 14); await point(c.x, c.y); await page.waitForSelector('.cc'); await page.waitForTimeout(150);
+        const st = () => page.evaluate(() => { const pop = document.querySelector('.pop'), q = pop.getBoundingClientRect(), h = pop.querySelector('.cc-h').getBoundingClientRect(), a = document.activeElement, r = a.getBoundingClientRect();
+          return { low: pop.classList.contains('low'), scrolls: pop.scrollHeight > pop.clientHeight + 1, inCard: !!a.closest('.cc'), on: a.textContent.trim().slice(0, 14), under: r.bottom > h.top + 1 && r.top < h.bottom - 1, out: r.top < q.top - 1 || r.bottom > q.bottom + 1 }; });
+        const first = await st(), bad = [], seen = new Set(); let steps = 0;
+        const walk = async (key, n) => { for (let i = 0; i < n; i++) { await page.keyboard.press(key); await page.waitForTimeout(40); const s = await st(); steps++; seen.add(s.on); if (!s.inCard || s.under || s.out) bad.push(key + ' ' + i + ' ' + JSON.stringify(s)); } };
+        await walk('ArrowDown', 9); await walk('ArrowUp', 9); await walk('Tab', 10); await walk('Shift+Tab', 10);
+        check(P + 'a scrolling card with its head below the lines: every line the keys reach lies inside the card and never under the head', first.low && first.scrolls && seen.size >= 8 && bad.length === 0, 'low ' + first.low + ' scrolls ' + first.scrolls + ', ' + steps + ' steps over ' + seen.size + ' lines, bad: ' + bad.slice(0, 3).join(' ; '));
+        check(P + 'no page errors (walk in a low card)', errs.length === 0, errs.slice(0, 6).join('\n     ')); await ctx.close();
+      }
+      // (c) Enter on a circle that kept the keyboard while the list was scrolled away: the circle comes back into sight and the card opens inside the window.
+      {
+        const { ctx, page, errs } = await mk(1280, 800, false);
+        const seen = () => page.evaluate(() => { const pop = document.querySelector('.pop'); if (!pop) return null; const q = pop.getBoundingClientRect(), k = document.querySelector('.chk[data-id="' + window.__probe + '"]'), r = k.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return { top: Math.round(q.top), bottom: Math.round(q.bottom), inside: q.top >= 0 && q.bottom <= innerHeight, kb: !!document.activeElement.closest('.cc'), circle: r.top >= 0 && r.bottom <= innerHeight }; });
+        const off = which => page.evaluate(w => { const ks = [...document.querySelectorAll('.view .task .chk')], k = w === 'first' ? ks[0] : ks[ks.length - 1], v = document.querySelector('.view'); window.__probe = k.dataset.id;
+          v.scrollTop = w === 'first' ? 0 : v.scrollHeight; k.focus({ preventScroll: true }); v.scrollTop = w === 'first' ? 700 : 0; return Math.round(k.getBoundingClientRect().top); }, which);
+        const res = [];
+        for (const which of ['first', 'last']) {
+          const y0 = await off(which); await page.waitForTimeout(120); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(150); const s = await seen();
+          res.push(which + ' circle at ' + y0 + ' -> ' + JSON.stringify(s)); if (!(s && s.inside && s.kb && s.circle && (y0 < 0 || y0 > 800))) res.push('BAD');
+          await page.keyboard.press('Escape'); await page.waitForSelector('.cc', { state: 'detached' });
+        }
+        const before = await page.evaluate(() => window.__yk.S.tasks.get(window.__probe).checked);
+        check('Enter on a circle that was scrolled out of the window (above it, below it): the circle comes back into sight and the card opens inside the window with the keyboard on it', !res.includes('BAD') && !before, res.join(' | '));
+        check('no page errors (circle out of sight)', errs.length === 0, errs.slice(0, 6).join('\n     ')); await ctx.close();
+      }
+      // (d) The task changes while its card is open (a Claude session adds a first sub-task): the card would offer something
+      //     else and its lines would move, so it closes and says so. A second click on the same spot saves nothing.
+      {
+        const { ctx, page, errs } = await mk(1280, 500, false), { point, T, place, look } = tools(page, false);
+        const c = await place(PLAIN, -90); await point(c.x, c.y); await page.waitForSelector('.cc'); await page.waitForTimeout(120); const l = await look([c.x, c.y]);
+        await page.evaluate(n => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === n); return window.__YK_DB__.doc('tasks/outside1').set({ content: 'Outside sub-task', parentId: t.id, projectId: t.projectId || 'inbox', checked: false, order: 1, priority: 4, labels: [], log: {} }); }, PLAIN);
+        await page.waitForTimeout(300); const gone = await page.locator('.cc').count(), said = (await page.locator('.toast').allInnerTexts()).join(' / ');
+        await point(c.x, c.y); await page.waitForTimeout(450); const t = await T(PLAIN), kid = await T('Outside sub-task');
+        const again = await page.locator('.cc').count(), note = again ? (await page.locator('.cc-note > div').allInnerTexts()).join(' / ') : '';
+        check('the task gets a sub-task from outside while its card is open: the card closes and says so, and a second click on the same spot saves nothing', !!l && l.under === 'Done' && gone === 0 && /changed while its card was open\. Nothing was saved/.test(said) && !t.checked && !kid.checked, JSON.stringify(l) + ' card ' + gone + ' :: ' + said + ' :: ' + JSON.stringify(t));
+        check('and that click opens the card again, now with what the choice also does', again === 1 && note === 'Also closes its 1 open sub-task.', 'card ' + again + ' note ' + JSON.stringify(note));
+        check('no page errors (task changed under the card)', errs.length === 0, errs.slice(0, 6).join('\n     ')); await ctx.close();
+      }
+      // (e) Phone: a tap on the left rim of the circle's tap ring still gets "Done" under the finger.
+      {
+        const { ctx, page, errs } = await mk(412, 915, true), { T, place, look, undo } = tools(page, true);
+        const c = await place(PLAIN, 300), x0 = await page.evaluate(n => { const row = [...document.querySelectorAll('.task')].find(r => r.querySelector('.t-content').textContent === n); return row.querySelector('.chk').getBoundingClientRect().left - 8; }, PLAIN);
+        const res = [];
+        for (const x of [x0, x0 + 0.6]) {
+          await page.touchscreen.tap(x, c.y); await page.waitForSelector('.cc'); await page.waitForTimeout(120); const l = await look([x, c.y]);
+          await page.touchscreen.tap(x, c.y); await page.waitForTimeout(450); const t = await T(PLAIN); res.push(x + ': ' + l.under + ' ' + JSON.stringify(t)); if (!(l.under === 'Done' && t.checked && t.as === 'done')) res.push('BAD');
+          await undo(); await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+        }
+        check('phone: a tap on the left rim of the circle\'s tap ring gets "Done" under the finger, and the second tap there saves it', !res.includes('BAD'), res.join(' | '));
+        check('no page errors (tap on the rim)', errs.length === 0, errs.slice(0, 6).join('\n     ')); await ctx.close();
+      }
     }
     // ---- C. A question that is open, and the message of the task closed before: a tap on that message's Undo presses it
     //      and leaves the question open with what was typed; the question's own buttons are never covered by a message.
@@ -1473,10 +1542,39 @@ const only = process.argv[2] || 'all';
       await act('nextRound', await idOf(BL), 'skip', 'Too late'); await session(BL, 'done', 'Finished the course', '2026-11-10T09:41:30.000Z'); h = await hist(BL);
       check('"Done this time" or "Skip this time", and a session closes the task for good 90 seconds later: that close has its own line', /^you: Completed this round\. Next: .* \| claude: Not needed: Plan changed: habit stopped$/.test(afterRound) && /^you: Not needed this time: Too late\. Next: .* \| claude: Completed: Finished the course$/.test(h.slice(-2).join(' | ')), afterRound + ' || ' + h.slice(-2).join(' | '));
       await quiet();
+      // 3b. One closing line per close, whatever happened around it
+      const raw = async (c, f) => { await page.evaluate(([x, f]) => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return window.__YK_DB__.doc('tasks/' + t.id).update(f); }, [c, f]); await page.waitForTimeout(150); };
+      const stored = async c => Object.values((await T(c)).log || {}).filter(e => /^(Completed|Not needed)/.test(e.text) && !/this (round|time)/.test(e.text)).map(e => e.by + ': ' + e.text + ' @' + e.at);
+      const TOP = 'Top up the transit card', CARD = 'Buy a birthday card', PHONE = 'Pay the phone bill', DENT = 'Call the dentist to move the appointment', BANK = 'Ask the bank about the wire limit', BOOKS = 'Return the library books';
+      await clock('2026-11-10T18:50:00+09:00'); await act('closeTask', await idOf(TOP), 'done'); await quiet(); await clock('2026-11-10T18:50:20+09:00'); await act('reopenTask', await idOf(TOP), true); await clock('2026-11-10T18:50:25+09:00'); await undo(); h = await hist(TOP);
+      check('closed, reopened, and the reopening undone: the history has one closing line, not a second one', (await T(TOP)).checked && h.slice(-3).join(' | ') === 'you: Completed | you: Reopened | you: Reopening undone' && h.filter(x => /: Completed/.test(x)).length === 1, h.join(' | '));
+      await quiet();
+      // closed by a session without a line, then only the reason is changed here: the first reason stays in the history
+      await session(CARD, 'notneeded', 'Plan changed', '2026-11-10T09:51:00.000Z'); await clock('2026-11-10T18:53:00+09:00'); await act('closeTask', await idOf(CARD), 'notneeded', 'Too late'); h = await hist(CARD);
+      check('a close by a session, then "Change the reason…" here: the history keeps the first reason in the closing line by Claude', h.slice(-2).join(' | ') === 'claude: Not needed: Plan changed | you: Reason: Too late' && (await stored(CARD)).join() === 'claude: Not needed: Plan changed @2026-11-10T09:51:00.000Z', h.join(' | ') + ' :: ' + (await stored(CARD)).join());
+      await quiet();
+      // A task whose outcome (or reason) was changed by an earlier version of the app, which stored no closing line:
+      // today's fields are no longer what the close was. The line written now says only what is still known of it.
+      await raw(PHONE, { checked: true, completedAt: '2026-11-10T09:00:00.000Z', closedAs: 'notneeded', closedWhy: 'Duplicate', closedBy: 'you', log: { old1: { at: '2026-11-10T09:20:00.000Z', by: 'you', text: 'Changed to not needed: Duplicate' } } });
+      const before1 = (await hist(PHONE)).slice(-2).join(' | '); await clock('2026-11-10T18:55:00+09:00'); await act('closeTask', await idOf(PHONE), 'done'); h = await hist(PHONE);
+      check('a task whose outcome was changed before, with no closing line stored: a second change stores "Completed" by nobody known, not today\'s outcome and reason', before1 === 'app: Completed | you: Changed to not needed: Duplicate' && (await stored(PHONE)).join() === 'app: Completed @2026-11-10T09:00:00.000Z' && h.slice(-3).join(' | ') === 'app: Completed | you: Changed to not needed: Duplicate | you: Changed to done', before1 + ' :: ' + (await stored(PHONE)).join() + ' :: ' + h.slice(-3).join(' | '));
+      await quiet();
+      await raw(DENT, { checked: true, completedAt: '2026-11-10T09:00:00.000Z', closedAs: 'notneeded', closedWhy: 'Too late', closedBy: 'claude', log: { old1: { at: '2026-11-10T09:20:00.000Z', by: 'you', text: 'Reason: Too late' } } });
+      await act('closeTask', await idOf(DENT), 'notneeded', 'Solved itself'); h = await hist(DENT);
+      check('a task whose reason was changed before, with no closing line stored: the line stored now is Claude\'s close without a reason, not the later reason', (await stored(DENT)).join() === 'claude: Not needed @2026-11-10T09:00:00.000Z' && h.slice(-3).join(' | ') === 'claude: Not needed | you: Reason: Too late | you: Reason: Solved itself', (await stored(DENT)).join() + ' :: ' + h.slice(-3).join(' | '));
+      await quiet();
+      // a session that words its own closing line freely, or writes it some minutes later: that line is the close's line
+      await raw(BANK, { checked: true, completedAt: '2026-11-10T09:00:00.000Z', closedAs: 'done', closedWhy: 'Sent it', closedBy: 'claude', log: { s1: { at: '2026-11-10T09:00:00.000Z', by: 'claude', text: 'Finished: sent it' } } });
+      await raw(BOOKS, { checked: true, completedAt: '2026-11-10T09:00:00.000Z', closedAs: 'done', closedWhy: 'Sent it', closedBy: 'claude', log: { s1: { at: '2026-11-10T09:05:00.000Z', by: 'claude', text: 'done: sent it' } } });
+      const own0 = [(await hist(BANK)).slice(-1)[0], (await hist(BOOKS)).slice(-1)[0]].join(' | ');
+      await act('closeTask', await idOf(BANK), 'notneeded', 'Plan changed'); await quiet(); await act('closeTask', await idOf(BOOKS), 'notneeded', 'Plan changed'); h = [(await hist(BANK)).slice(-2).join(' > '), (await hist(BOOKS)).slice(-2).join(' > ')].join(' | ');
+      check('a session\'s own closing line in other words, or written five minutes later, is the line of that close: no second one is shown or stored', own0 === 'claude: Finished: sent it | claude: done: sent it' && h === 'claude: Finished: sent it > you: Changed to not needed: Plan changed | claude: done: sent it > you: Changed to not needed: Plan changed' && (await stored(BANK)).length === 0 && (await stored(BOOKS)).length === 0, own0 + ' :: ' + h);
+      await quiet(); await clock('2026-11-10T18:30:00+09:00');
       // 4. a closed parent whose sub-task got its own reason afterwards: a change of outcome leaves that sub-task alone,
       //    and the card, the box and the message count only the ones that change
-      await act('closeTask', await idOf(PAR), 'notneeded', 'Plan changed: trip cancelled'); await quiet();
-      await act('closeTask', await idOf(K1), 'notneeded', 'Duplicate: same as the van task'); await quiet();
+      //    (every step at its own minute, as in real use: a sub-task's own change is told from one made with its parent by its time)
+      await clock('2026-11-10T19:00:00+09:00'); await act('closeTask', await idOf(PAR), 'notneeded', 'Plan changed: trip cancelled'); await quiet();
+      await clock('2026-11-10T19:01:00+09:00'); await act('closeTask', await idOf(K1), 'notneeded', 'Duplicate: same as the van task'); await quiet();
       await page.evaluate(() => { location.hash = '#completed'; }); await page.waitForSelector('.closed-f'); await page.waitForTimeout(200);
       const pc = page.locator('.task', { hasText: PAR }).first().locator('.chk'); await pc.scrollIntoViewIfNeeded(); await pc.click(); await page.waitForSelector('.cc'); await page.waitForTimeout(100);
       const notes = await page.locator('.cc-note > div').allInnerTexts(), lines = await page.locator('.cc .mi .tx').allInnerTexts();
@@ -1485,19 +1583,70 @@ const only = process.argv[2] || 'all';
       await page.locator('.cc .mi', { hasText: 'Change the reason' }).click(); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150);
       check('the box behind "Change the reason…" shows no note about sub-tasks', (await page.locator('.nn-dlg .nn-also').count()) === 0 && (await page.locator('.nn-dlg button[type=submit]').innerText()) === 'Save', 'notes ' + (await page.locator('.nn-dlg .nn-also').count()));
       await page.keyboard.press('Escape'); await page.waitForTimeout(150);
-      await pc.click(); await page.waitForSelector('.cc'); await page.locator('.cc .mi', { hasText: 'Change to done' }).click(); await page.waitForTimeout(250);
+      await clock('2026-11-10T19:02:00+09:00'); await pc.click(); await page.waitForSelector('.cc'); await page.locator('.cc .mi', { hasText: 'Change to done' }).click(); await page.waitForTimeout(250);
       const msg = (await page.locator('.toast').last().innerText()).replace(/\s*Undo\s*$/, '').trim(); v = [await T(PAR), await T(K1), await T(K2), await T(K3)].map(brief);
       check('"Change to done" on that parent changes it and the sub-task that still had its outcome; the one with its own reason keeps it, and the message counts two',
         v.join(' | ') === 'done/ | notneeded/Duplicate: same as the van task | done/ | done/' && msg === '2 tasks changed to done', v.join(' | ') + ' :: ' + msg);
-      await undo(); v = [await T(PAR), await T(K1), await T(K2)].map(brief);
+      await clock('2026-11-10T19:03:00+09:00'); await undo(); v = [await T(PAR), await T(K1), await T(K2)].map(brief);
       check('and its Undo gives both their outcome and reason back', v.join(' | ') === 'notneeded/Plan changed: trip cancelled | notneeded/Duplicate: same as the van task | notneeded/Plan changed: trip cancelled', v.join(' | '));
       await quiet();
       // the other way round: a parent closed as done, one sub-task changed to not needed since. The box counts the one that still follows.
-      await act('reopenTask', await idOf(PAR)); await quiet(); await act('closeTask', await idOf(PAR), 'done'); await quiet(); await act('closeTask', await idOf(K1), 'notneeded', 'Someone else did it: Ken'); await quiet();
-      await page.evaluate(i => window.__yk.UI.notNeeded(i), await idOf(PAR)); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150);
+      await clock('2026-11-10T19:04:00+09:00'); await act('reopenTask', await idOf(PAR)); await quiet(); await clock('2026-11-10T19:05:00+09:00'); await act('closeTask', await idOf(PAR), 'done'); await quiet();
+      await clock('2026-11-10T19:06:00+09:00'); await act('closeTask', await idOf(K1), 'notneeded', 'Someone else did it: Ken'); await quiet();
+      await clock('2026-11-10T19:07:00+09:00'); await page.evaluate(i => window.__yk.UI.notNeeded(i), await idOf(PAR)); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150);
       const also = await page.locator('.nn-dlg .nn-also').allInnerTexts(); await page.locator('.nn-dlg button[type=submit]').click(); await page.waitForTimeout(250); v = [await T(PAR), await T(K1), await T(K2)].map(brief);
       check('the box of a change to not needed counts only the sub-tasks that change, and saving leaves the other one\'s own reason alone', also.join('') === 'Also changes the 1 sub-task closed with it.' && v.join(' | ') === 'notneeded/ | notneeded/Someone else did it: Ken | notneeded/', also.join('') + ' :: ' + v.join(' | '));
-      await quiet(); await page.evaluate(() => { location.hash = '#inbox'; }); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+      await quiet();
+      // A sub-task that was given its own outcome by hand stays its own matter, also when the parent's outcome later
+      // happens to match it again: the next change of the parent does not take it along.
+      await clock('2026-11-10T19:10:00+09:00'); await act('closeTask', await idOf(K2), 'done'); await quiet();
+      await clock('2026-11-10T19:11:00+09:00'); await act('closeTask', await idOf(PAR), 'done'); await quiet();
+      const same = [await T(PAR), await T(K2)].map(brief).join(' | ');
+      await clock('2026-11-10T19:12:00+09:00'); await page.evaluate(i => window.__yk.UI.notNeeded(i), await idOf(PAR)); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150);
+      const also2 = (await page.locator('.nn-dlg .nn-also').allInnerTexts()).join(''); await page.locator('.nn-dlg button[type=submit]').click(); await page.waitForTimeout(250);
+      const msg2 = (await page.locator('.toast').last().innerText()).replace(/\s*Undo\s*$/, '').trim(); v = [await T(PAR), await T(K1), await T(K2)].map(brief);
+      check('a sub-task set to done by hand, the parent then changed to done and back to not needed: the sub-task keeps its own outcome, and the box and the message count none', same === 'done/ | done/' && also2 === '' && msg2 === 'Changed to not needed' && v.join(' | ') === 'notneeded/ | notneeded/Someone else did it: Ken | done/', same + ' :: note ' + JSON.stringify(also2) + ' :: ' + msg2 + ' :: ' + v.join(' | '));
+      await quiet();
+      // A parent whose own reason (or result) was reworded afterwards: "Change the reason…" changes only the parent, and
+      // its sub-tasks still follow a change of its outcome. The card and the box say so.
+      await clock('2026-11-10T19:20:00+09:00');
+      const P2 = 'Plan the class trip', Q1 = 'Ask for the bus prices', Q2 = 'Collect the forms';
+      await page.evaluate(([p, a, b]) => { const k = window.__yk, id = k.A.addTask({ content: p }); k.A.addTask({ content: a, parentId: id }); k.A.addTask({ content: b, parentId: id }); }, [P2, Q1, Q2]); await page.waitForTimeout(150);
+      await clock('2026-11-10T19:21:00+09:00'); await act('closeTask', await idOf(P2), 'notneeded', 'Plan changed: trip canceled'); await quiet();
+      await clock('2026-11-10T19:22:00+09:00'); await act('closeTask', await idOf(P2), 'notneeded', 'Plan changed: the trip was cancelled'); await quiet();
+      await page.evaluate(() => { location.hash = '#completed'; }); await page.waitForSelector('.closed-f'); await page.waitForTimeout(200);
+      const pc2 = page.locator('.task', { hasText: P2 }).first().locator('.chk'); await pc2.scrollIntoViewIfNeeded(); await pc2.click(); await page.waitForSelector('.cc'); await page.waitForTimeout(100);
+      const notes2 = (await page.locator('.cc-note > div').allInnerTexts()).join(' / ');
+      await clock('2026-11-10T19:23:00+09:00'); await page.locator('.cc .mi', { hasText: 'Change to done' }).click(); await page.waitForTimeout(250);
+      const msg3 = (await page.locator('.toast').last().innerText()).replace(/\s*Undo\s*$/, '').trim(); v = [await T(P2), await T(Q1), await T(Q2)].map(brief);
+      check('a parent whose reason was reworded since: the card still says that a change of outcome changes its sub-tasks, and "Change to done" takes both along', notes2 === 'Also reopens the 2 sub-tasks closed with it. / A change of outcome also changes them.' && msg3 === '3 tasks changed to done' && v.join(' | ') === 'done/ | done/ | done/', notes2 + ' :: ' + msg3 + ' :: ' + v.join(' | '));
+      await quiet();
+      await clock('2026-11-10T19:24:00+09:00'); await act('closeTask', await idOf(P2), 'done', 'The class went by train'); await quiet();
+      await clock('2026-11-10T19:25:00+09:00'); await page.evaluate(i => window.__yk.UI.notNeeded(i), await idOf(P2)); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150);
+      const also3 = (await page.locator('.nn-dlg .nn-also').allInnerTexts()).join(''); await page.locator('.nn-dlg button[type=submit]').click(); await page.waitForTimeout(250); v = [await T(P2), await T(Q1), await T(Q2)].map(brief);
+      check('a done parent that got a result line since: the box of a change to not needed counts its sub-tasks, and they change with it', also3 === 'Also changes the 2 sub-tasks closed with it.' && v.join(' | ') === 'notneeded/ | notneeded/ | notneeded/', JSON.stringify(also3) + ' :: ' + v.join(' | '));
+      await quiet(); await clock('2026-11-10T18:30:00+09:00'); await page.evaluate(() => { location.hash = '#inbox'; }); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+      // A card that was open while the task's last date came: "Done this time" saves nothing and says why
+      await clock('2026-11-10T23:57:00+09:00');
+      const lc = await page.evaluate(() => window.__yk.A.addTask({ content: 'Last card probe', due: { date: '2026-11-10', time: null, string: 'every day until 2026-11-11', recurring: true } })); await page.waitForTimeout(200);
+      const lk = page.locator('.task', { hasText: 'Last card probe' }).first().locator('.chk'); await lk.scrollIntoViewIfNeeded(); await lk.click(); await page.waitForSelector('.cc'); await page.waitForTimeout(100);
+      const lines0 = (await page.locator('.cc > .mi .tx').allInnerTexts()).join('|');
+      await clock('2026-11-11T00:01:00+09:00'); await page.locator('.cc > .mi').first().click(); await page.waitForTimeout(450);
+      t = await T('Last card probe'); const said = (await page.locator('.toast').allInnerTexts()).join(' / ');
+      check('a card open while the task\'s last date comes: "Done this time" saves nothing and the message says that it no longer repeats', lines0 === 'Done this time|Skip this time|Say why, or stop for good…' && !t.checked && t.due.date === '2026-11-10' && !t.lastCompletedAt && /does not repeat after this time any more\. Nothing was saved/.test(said), lines0 + ' :: ' + brief(t) + ' ' + t.due.date + ' :: ' + said);
+      await quiet(); await clock('2026-11-10T18:30:00+09:00');
+      // Undo of "Done this time" after another round was done elsewhere since (the time of the last round changed, the date is the same): it does nothing
+      const RU = 'Round twice probe', HB = 'Habit probe';
+      await page.evaluate(([a, b]) => { const k = window.__yk; for (const c of [a, b]) k.A.addTask({ content: c, due: { date: '2026-11-10', time: null, string: 'every day', recurring: true } }); }, [RU, HB]); await page.waitForTimeout(150);
+      const st0 = await T(RU); await act('nextRound', await idOf(RU), 'done'); const st1 = await T(RU);
+      await page.evaluate(([i]) => window.__YK_DB__.doc('tasks/' + i).update({ lastCompletedAt: '2026-11-10T09:45:00.000Z' }), [await idOf(RU)]); await page.waitForTimeout(150);
+      await undo(); t = await T(RU);
+      check('Undo of "Done this time" after the round was done again elsewhere (same date, another time): nothing is taken back', st1.due.date !== st0.due.date && !!st1.lastCompletedAt && t.due.date === st1.due.date && t.lastCompletedAt === '2026-11-10T09:45:00.000Z', st0.due.date + ' -> ' + st1.due.date + ' -> ' + t.due.date + ' ' + t.lastCompletedAt);
+      await quiet();
+      // A session's line for one round ("Done this round: ..."), then the task closed for good by a session without a line: the round's line is not taken for the closing line
+      await page.evaluate(([i]) => window.__YK_DB__.doc('tasks/' + i).update({ checked: true, completedAt: '2026-11-10T09:31:00.000Z', closedAs: 'notneeded', closedWhy: 'The habit stopped', closedBy: 'claude', log: { r1: { at: '2026-11-10T09:30:40.000Z', by: 'claude', text: 'Done this round: ten minutes' } } }), [await idOf(HB)]); await page.waitForTimeout(150);
+      h = await hist(HB);
+      check('a session\'s "Done this round" line right before it closes the task for good: the close still gets its own line', h.slice(-2).join(' | ') === 'claude: Done this round: ten minutes | claude: Not needed: The habit stopped', h.slice(-3).join(' | '));
       // 5. "Skip this time" in the box, and the task's last date comes while the box is open: nothing is saved, the box says what saving means now
       await clock('2026-11-10T23:58:00+09:00');
       const last = await page.evaluate(() => { const k = window.__yk; const id = k.A.addTask({ content: 'Last round probe', due: { date: '2026-11-10', time: null, string: 'every day until 2026-11-11', recurring: true } }); k.A.addTask({ content: 'Last round kid', parentId: id }); return id; }); await page.waitForTimeout(150);
@@ -1525,14 +1674,130 @@ const only = process.argv[2] || 'all';
       // 8. a repeat with an end typed in words that depend on the day: the end is kept as its date, and the last time comes
       await page.keyboard.press('q'); await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'qa-name'); await page.keyboard.type('Take the medicine every day for 3 days'); await page.keyboard.press('Enter'); await page.waitForTimeout(300); await page.keyboard.press('Escape'); await page.waitForTimeout(150);
       t = await T('Take the medicine'); const med = t && t.id, str = t && t.due && t.due.string;
-      for (const day of ['11', '12', '13']) { await page.evaluate(i => window.__yk.A.nextRound(i, 'done'), med); await page.waitForTimeout(80); await clock('2026-11-' + day + 'T09:00:00+09:00'); }
+      for (const day of ['11', '12']) { await page.evaluate(i => window.__yk.A.nextRound(i, 'done'), med); await page.waitForTimeout(80); await clock('2026-11-' + day + 'T09:00:00+09:00'); }
       t = await T('Take the medicine'); await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
       await page.evaluate(() => { location.hash = '#today'; }); await page.waitForTimeout(400); await page.evaluate(() => { location.hash = '#inbox'; }); await page.waitForSelector('.vh h1'); await page.waitForTimeout(300);
       const mk = page.locator('.task', { hasText: 'Take the medicine' }).first().locator('.chk'); await mk.scrollIntoViewIfNeeded(); await mk.click(); await page.waitForSelector('.cc'); await page.waitForTimeout(100);
       const lastLines = (await page.locator('.cc > .mi .tx').allInnerTexts()).join('|'), lastNote = (await page.locator('.cc-note').innerText()).trim();
-      check('"every day for 3 days" is kept with its end as a date, and on that day the card offers the last time, not "Done this time" for ever', str === 'every day until 2026-11-13' && t.due.date === '2026-11-13' && lastLines === 'Done|Not needed' && lastNote === 'Its last time: it does not repeat after this.', str + ' due ' + t.due.date + ' :: ' + lastLines + ' :: ' + lastNote);
+      check('"every day for 3 days" is three times: it is kept with its end as a date, and on the third day the card offers the last time, not "Done this time" for ever', str === 'every day until 2026-11-12' && t.due.date === '2026-11-12' && lastLines === 'Done|Not needed' && lastNote === 'Its last time: it does not repeat after this.', str + ' due ' + t.due.date + ' :: ' + lastLines + ' :: ' + lastNote);
       await page.keyboard.press('Escape'); await page.waitForTimeout(120);
       check('no page errors (history and data, third round)', errs.length === 0, errs.slice(0, 6).join('\n     '));
+      await ctx.close();
+    }
+    // ---- E. Where the keyboard is on a phone: a box opened with a finger takes none (the on-screen keyboard stays down,
+    //      and the circle behind the box gets none either); a box opened with keys (a keyboard is attached) takes it.
+    {
+      const { ctx, page, errs } = await open(browser, { viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true });
+      await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(250);
+      const on = () => page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'nothing' : a.id ? '#' + a.id : a.classList.contains('chk') ? 'circle' : a.tagName; });
+      const c = page.locator('.task', { hasText: 'Return the library books' }).first().locator('.chk');
+      await c.tap(); await page.waitForSelector('.cc'); await page.locator('.cc .chip', { hasText: 'Other' }).tap(); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(450);
+      const byFinger = await on();
+      await page.locator('.nn-dlg button', { hasText: 'Cancel' }).tap(); await page.waitForTimeout(350);
+      const back = await on();
+      check('phone, with a finger: while the Not needed box is open the keyboard is on nothing; after Cancel it is back on the circle', byFinger === 'nothing' && back === 'circle', byFinger + ' -> ' + back);
+      await c.focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(150);
+      for (let i = 0; i < 12 && !(await page.evaluate(() => { const a = document.activeElement; return !!a && a.classList.contains('chip') && /Other/.test(a.textContent); })); i++) { await page.keyboard.press('ArrowDown'); await page.waitForTimeout(40); }
+      await page.keyboard.press('Enter'); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(450);
+      const byKeys = await on(); await page.keyboard.type('by keys'); const typed = await page.locator('#nn-why').inputValue();
+      await page.keyboard.press('Escape'); await page.waitForTimeout(350); const after = await on();
+      check('phone, with keys (a keyboard is attached): the box takes the keyboard, what is typed lands in it, and Esc gives the keyboard back to the circle', byKeys === '#nn-why' && typed === 'by keys' && after === 'circle', byKeys + ' "' + typed + '" -> ' + after);
+      check('no page errors (phone, where the keyboard is)', errs.length === 0, errs.slice(0, 6).join('\n     '));
+      await ctx.close();
+    }
+    // ---- F. What the fourth independent check found about keys: an Esc that belongs to Japanese text being composed
+    //      closes nothing; Ctrl+Z after typing that fell into the fade of a close is the text's own undo; outside a
+    //      text field Ctrl+Z never empties a field; Esc puts a suggestion list away before it closes quick add.
+    {
+      const { ctx, page, errs } = await open(browser, { viewport: { width: 1280, height: 800 } });
+      const T = c => page.evaluate(x => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return t ? JSON.parse(JSON.stringify(t)) : null; }, c);
+      const idOf = c => page.evaluate(x => [...window.__yk.S.tasks.values()].find(v => v.content === x).id, c);
+      const val = sel => page.evaluate(s => { const e = document.querySelector(s); return e ? e.value : null; }, sel);
+      const n = sel => page.locator(sel).count();
+      const quiet = () => page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+      const hasKb = id => page.waitForFunction(i => document.activeElement && document.activeElement.id === i, id);
+      const home = async () => { for (let i = 0; i < 6 && (await n('.popwrap, .dlg, .find, .qa, .detail')) > 0; i++) { await page.keyboard.press('Escape'); await page.waitForTimeout(120); } await page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); }); };
+      const hold = async (key, k) => { await page.keyboard.down(key); await page.waitForTimeout(500); for (let i = 0; i < (k || 4); i++) { await page.keyboard.down(key); await page.waitForTimeout(33); } await page.keyboard.up(key); await page.waitForTimeout(300); };
+      // the Esc of an input method, as a browser sends it while text is being composed: on the field that has the keyboard
+      const imeEsc = how => page.evaluate(h => { const a = document.activeElement, e = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true, isComposing: h !== 'code' });
+        if (h !== 'flag') Object.defineProperty(e, 'keyCode', { get: () => 229 }); a.dispatchEvent(e); return e.defaultPrevented; }, how);
+      await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+      const F = 'Fix the broken bike light', D = 'Clean the desk', W = 'Water the plants', L = 'Return the library books';
+      // 1. quick add
+      await page.keyboard.press('q'); await hasKb('qa-name'); await page.keyboard.type('nihongo no bun');
+      let stopped = []; for (const h of ['both', 'code', 'flag']) { stopped.push(await imeEsc(h)); await page.waitForTimeout(120); }
+      check('quick add: the Esc that cancels text being composed (Japanese) closes nothing and keeps the text', (await n('.qa')) === 1 && (await val('#qa-name')) === 'nihongo no bun' && stopped.every(x => !x), 'quick add ' + (await n('.qa')) + ' text ' + JSON.stringify(await val('#qa-name')) + ' prevented ' + stopped.join());
+      await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+      check('and a plain Esc after it closes quick add as before', (await n('.qa')) === 0, 'quick add ' + (await n('.qa')));
+      // 2. search
+      await page.keyboard.press('/'); await hasKb('search-in'); await page.keyboard.type('light'); await page.waitForTimeout(150);
+      for (const h of ['both', 'code', 'flag']) { await imeEsc(h); await page.waitForTimeout(100); }
+      check('search: such an Esc leaves search open with its words', (await n('.find')) === 1 && (await val('#search-in')) === 'light', 'search ' + (await n('.find')) + ' words ' + JSON.stringify(await val('#search-in')));
+      await home();
+      // 3. the Not needed box, with a reason half typed
+      await page.evaluate(i => window.__yk.UI.notNeeded(i), await idOf(L)); await page.waitForSelector('#nn-why'); await page.click('#nn-why'); await page.keyboard.type('riyuu');
+      for (const h of ['both', 'code', 'flag']) { await imeEsc(h); await page.waitForTimeout(100); }
+      check('the Not needed box: such an Esc leaves the box open with the reason typed so far', (await n('.nn-dlg')) === 1 && (await val('#nn-why')) === 'riyuu', 'box ' + (await n('.nn-dlg')) + ' reason ' + JSON.stringify(await val('#nn-why')));
+      await home();
+      // 4. the task screen: a comment half written, and the name being edited
+      await page.evaluate(i => window.__yk.UI.openTask(i), await idOf(F)); await page.waitForSelector('#dt-comment'); await page.click('#dt-comment'); await page.keyboard.type('komento');
+      for (const h of ['both', 'code', 'flag']) { await imeEsc(h); await page.waitForTimeout(100); }
+      const c4 = (await n('.detail')) + ' ' + JSON.stringify(await val('#dt-comment'));
+      await page.click('.detail .dt-title'); await hasKb('dt-title'); await page.keyboard.type(' X');
+      for (const h of ['both', 'code', 'flag']) { await imeEsc(h); await page.waitForTimeout(100); }
+      check('the task screen: such an Esc in the comment or in the name closes nothing; the comment and the edit stay', c4 === '1 "komento"' && (await n('#dt-title')) === 1 && (await val('#dt-title')) === F + ' X' && (await val('#dt-comment')) === 'komento', c4 + ' :: name field ' + (await n('#dt-title')) + ' ' + JSON.stringify(await val('#dt-title')));
+      await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+      check('and a plain Esc in the name leaves the edit only: the task screen stays', (await n('#dt-title')) === 0 && (await n('.detail')) === 1, 'name field ' + (await n('#dt-title')) + ' task screen ' + (await n('.detail')));
+      // 5. Ctrl+Z outside a text field never empties a field: the first press takes the close back, the second does nothing
+      await page.click('.detail .dt-top .chk'); await page.waitForSelector('.pop .cc'); await page.locator('.cc > .mi').first().click(); await page.waitForTimeout(500);
+      const shut5 = (await T(F)).checked; await page.keyboard.press('Control+z'); await page.waitForTimeout(250); const open5 = !(await T(F)).checked;
+      await page.keyboard.press('Control+z'); await page.waitForTimeout(250);
+      check('task screen, a comment half written, the task closed with its circle: Ctrl+Z takes the close back, and a second Ctrl+Z leaves the comment alone', shut5 && open5 && (await val('#dt-comment')) === 'komento' && !(await T(F)).checked, 'closed ' + shut5 + ' reopened ' + open5 + ' comment ' + JSON.stringify(await val('#dt-comment')));
+      // 6. Ctrl+Z held down with the cursor in a field that holds text typed before the close: one step back, the text stays
+      await page.click('.detail .dt-top .chk'); await page.waitForSelector('.pop .cc'); await page.locator('.cc > .mi').first().click(); await page.waitForTimeout(500);
+      await page.click('#dt-comment'); await page.keyboard.down('Control'); await hold('z'); await page.keyboard.up('Control'); await page.waitForTimeout(200);
+      check('Ctrl+Z held down with the cursor in the comment: the close is taken back once and the comment is still there', !(await T(F)).checked && (await val('#dt-comment')) === 'komento', 'closed ' + (await T(F)).checked + ' comment ' + JSON.stringify(await val('#dt-comment')));
+      await home(); await quiet();
+      // 7. typing that fell into the fade of a close: the step made last is the typing
+      const k = page.locator('.task', { hasText: D }).first().locator('.chk'); await k.scrollIntoViewIfNeeded(); await k.click(); await page.waitForSelector('.cc'); await page.locator('.cc > .mi').first().click();
+      await page.keyboard.press('q'); await hasKb('qa-name'); await page.keyboard.type('abc'); const early = await n('.toast');
+      await page.waitForSelector('.toast button[data-undo]'); await page.waitForTimeout(350);
+      await page.keyboard.press('Control+z'); await page.waitForTimeout(250);
+      check('a close with the pointer, then quick add opened and typed in before the row had faded: Ctrl+Z is the text\'s own undo, the task stays closed', early === 0 && (await T(D)).checked && (await n('.toast button[data-undo]')) === 1 && (await val('#qa-name')) !== 'abc', 'messages while typing ' + early + ', closed ' + (await T(D)).checked + ', field ' + JSON.stringify(await val('#qa-name')));
+      await page.locator('.toast button[data-undo]').click(); await page.waitForTimeout(250);
+      check('and the message\'s Undo button is still the way back', !(await T(D)).checked, 'closed ' + (await T(D)).checked);
+      await home(); await quiet();
+      // 8. without typing in between, Ctrl+Z right after the fade takes the close back (as before)
+      const k2 = page.locator('.task', { hasText: W }).first().locator('.chk'); await k2.scrollIntoViewIfNeeded(); await k2.click(); await page.waitForSelector('.cc'); await page.locator('.cc > .mi').first().click();
+      await page.keyboard.press('q'); await hasKb('qa-name'); await page.waitForSelector('.toast button[data-undo]'); await page.waitForTimeout(200); await page.keyboard.press('Control+z'); await page.waitForTimeout(250);
+      check('quick add opened during the fade and nothing typed: Ctrl+Z takes the close back', !(await T(W)).checked, 'closed ' + (await T(W)).checked);
+      await home(); await quiet();
+      // 9. Esc with suggestions open in quick add
+      await page.keyboard.press('q'); await hasKb('qa-name'); await page.keyboard.type('some long text #Inb'); await page.waitForTimeout(150); const sug0 = await n('.qa .menu .mi');
+      await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+      const mid = (await n('.qa')) + '/' + (await n('.qa .menu .mi')) + '/' + (await val('#qa-name'));
+      await page.keyboard.type('o'); await page.waitForTimeout(150); const again = await n('.qa .menu .mi');
+      await page.keyboard.press('Escape'); await page.waitForTimeout(150); const mid2 = (await n('.qa')) + '/' + (await n('.qa .menu .mi'));
+      await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+      check('quick add with a suggestion list open: Esc puts the list away and keeps the text; typing on brings it back; the next Esc closes quick add', sug0 >= 1 && mid === '1/0/some long text #Inb' && again >= 1 && mid2 === '1/0' && (await n('.qa')) === 0, 'suggestions ' + sug0 + ' :: after Esc ' + mid + ' :: after typing ' + again + ' :: after Esc ' + mid2 + ' :: after Esc ' + (await n('.qa')));
+      await page.keyboard.press('q'); await hasKb('qa-name'); await page.keyboard.type('held esc probe #Inb'); await page.waitForTimeout(150); const sug1 = await n('.qa .menu .mi');
+      await hold('Escape', 3);
+      check('Esc held down on a suggestion list puts the list away only: quick add and its text stay', sug1 >= 1 && (await n('.qa')) === 1 && (await n('.qa .menu .mi')) === 0 && (await val('#qa-name')) === 'held esc probe #Inb', 'suggestions ' + sug1 + ' -> ' + (await n('.qa .menu .mi')) + ', quick add ' + (await n('.qa')) + ', text ' + JSON.stringify(await val('#qa-name')));
+      await home();
+      // a select that changes is no typing: Ctrl+Z still takes back the close made before it
+      const k3 = page.locator('.task', { hasText: L }).first().locator('.chk'); await k3.scrollIntoViewIfNeeded(); await k3.click(); await page.waitForSelector('.cc'); await page.locator('.cc > .mi').first().click(); await page.waitForSelector('.toast button[data-undo]');
+      await page.evaluate(() => window.__yk.UI.settings()); await page.waitForSelector('#set-df'); await page.selectOption('#set-df', 'MDY'); await page.waitForTimeout(100); await page.selectOption('#set-df', 'DMY'); await page.waitForTimeout(100);
+      await page.keyboard.press('Escape'); await page.waitForSelector('#set-df', { state: 'detached' }); await page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); });
+      const shut22 = (await T(L)).checked, undo22 = await n('.toast button[data-undo]'); await page.keyboard.press('Control+z'); await page.waitForTimeout(250);
+      check('a setting changed with a select after a close: that is no typing, Ctrl+Z still takes the close back', shut22 && undo22 === 1 && !(await T(L)).checked, 'closed ' + shut22 + ', Undo shown ' + undo22 + ', after Ctrl+Z closed ' + (await T(L)).checked);
+      await home(); await quiet();
+      // 10. Shift+Enter held down in quick add adds lines and no task
+      await page.keyboard.press('q'); await hasKb('qa-name'); const n10 = await page.evaluate(() => window.__yk.S.tasks.size); await page.keyboard.type('one');
+      await page.keyboard.down('Shift'); await hold('Enter'); await page.keyboard.up('Shift'); await page.waitForTimeout(150);
+      const v10 = await val('#qa-name');
+      check('Shift+Enter held down in quick add adds lines to the name and no task', /^one\n{2,}$/.test(v10) && (await page.evaluate(() => window.__yk.S.tasks.size)) === n10 && (await n('.qa')) === 1, JSON.stringify(v10));
+      await home();
+      check('no page errors (keys, fourth round)', errs.length === 0, errs.slice(0, 6).join('\n     '));
       await ctx.close();
     }
   }

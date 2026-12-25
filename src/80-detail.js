@@ -5,7 +5,7 @@ function TaskDetail({ id, close }) {
   const tRef = useRef(null), dRef = useRef(null), cRef = useRef(null);
   const grow = el => { if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } };
   useLayoutEffect(() => { grow(tRef.current); grow(dRef.current); grow(cRef.current); });
-  useEffect(() => { if (edit) { const el = edit === 'desc' ? dRef.current : tRef.current; if (el) { el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch (e) { /* ignore */ } } } }, [edit]);
+  useLayoutEffect(() => { if (edit) { const el = edit === 'desc' ? dRef.current : tRef.current; if (el) { el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch (e) { /* ignore */ } } } }, [edit]);
   useEffect(() => { if (!t) close(); }, [!t]);
   if (!t) return null;
   const p = projOf(t.projectId), sec = t.sectionId && S.sections.get(t.sectionId), par = t.parentId && S.tasks.get(t.parentId), kids = kidsOf(id), head = isHeading(t);

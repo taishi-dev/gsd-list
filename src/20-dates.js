@@ -225,19 +225,26 @@ const DateNL = (() => {
     if (!sp) return null;
     let time = sp.time || null; delete sp.time;
     const ends = [];                                 // where an end was typed: [from, to)
+    let end = null;                                  // the end that was typed last: a date ({ k: where its text starts, date }) or a length ({ n, u })
     for (let guard = 0; guard < 4; guard++) {
       let mm, t, d; const j0 = j;
       if ((mm = at(TAILS.start, s, j)) && (d = pDate(s, TAILS.start.lastIndex, { ...o, loose: true }))) { sp.start = d.date; j = d.end; continue; }
-      if ((mm = at(TAILS.until, s, j)) && (d = pDate(s, TAILS.until.lastIndex, { ...o, loose: true }))) { sp.until = d.date; j = d.end; ends.push([j0, j]); continue; }
-      if ((mm = at(TAILS.forN, s, j))) {
-        const n = +mm[1], u = mm[2].toLowerCase(), b = sp.start || o.today;
-        sp.until = u === 'day' ? add(b, n) : u === 'week' ? add(b, 7 * n) : u === 'month' ? addMonths(b, n) : addMonths(b, 12 * n); j = TAILS.forN.lastIndex; ends.push([j0, j]); continue;
-      }
+      if ((mm = at(TAILS.until, s, j))) { const k = TAILS.until.lastIndex; if ((d = pDate(s, k, { ...o, loose: true }))) { end = { k, date: d.date }; j = d.end; ends.push([j0, j]); continue; } }
+      if ((mm = at(TAILS.forN, s, j))) { end = { n: +mm[1], u: mm[2].toLowerCase() }; j = TAILS.forN.lastIndex; ends.push([j0, j]); continue; }
       if ((mm = at(TAILS.sp, s, j))) {
         const k = TAILS.sp.lastIndex - (/at\s+$/i.test(mm[0]) ? mm[0].replace(/^\s+/, '').length : 0);
         if ((t = pTime(s, k, true))) { time = t.time; j = t.end; continue; }
       }
       break;
+    }
+    // The end is worked out last, from the first date of the series, whatever the order of the words ("for 5 days from
+    // dec 1"). A length counts the days it names: "every day for 3 days" is three times, its end is the third day. An end
+    // typed as a weekday or a day without a year that would lie before the first date is the one after it ("starting
+    // monday until friday" is the Friday of that week).
+    if (end) {
+      delete sp.until; const b = first(sp, sp.start || o.today);   // the first date of the series: from its start when one is given, also one that has passed
+      if (end.u) sp.until = add(end.u === 'day' ? add(b, end.n) : end.u === 'week' ? add(b, 7 * end.n) : end.u === 'month' ? addMonths(b, end.n) : addMonths(b, 12 * end.n), -1);
+      else { const d = end.date < b ? pDate(s, end.k, { ...o, today: b, loose: true }) : null; sp.until = d && d.date >= b ? d.date : end.date; }
     }
     // The wording is kept with the task and read again on every later day. An end typed in words that depend on the day
     // ("until friday", "for 3 days", "until nov 10" without a year) would move along with the days and never come: in

@@ -71,7 +71,7 @@ function FormDialog({ f, close }) {
 
 function SearchModal({ close }) {
   const [q, setQ] = useState(''), [idx, setIdx] = useState(0), ref = useRef(null), I = ix();
-  useEffect(() => { if (ref.current) ref.current.focus(); }, []);
+  useLayoutEffect(() => { if (ref.current) ref.current.focus(); }, []);   // before it is drawn: keys typed right after "/" never go lost
   const f = q.trim().toLowerCase(), items = [];
   const navs = [['Inbox', 'inbox', 'inbox'], ['Today', 'today', 'cal'], ['Upcoming', 'upcoming', 'upcoming'], ['Matrix', 'matrix', 'matrix'], ['Filters & Labels', 'filters-labels', 'filters'], ['Closed', 'completed', 'done']];
   if (!f) {
@@ -257,7 +257,8 @@ function App() {
     setPops(p => [...p, { id: uid(), rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, render: renderFn, opts: opts || {} }]);
   };
   // key: the task a message with an Undo is about. A newer message about the same task replaces the older one, so two Undo buttons for one task are never on the screen.
-  UI.toast = (msg, fn, label, key) => { const id = uid(), step = ++KB.step; setToasts(t => [...(key ? t.filter(x => x.key !== key) : t).slice(-2), { id, msg, fn, label, key, step }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
+  // step: when the step behind the message was made. For a choice that faded out first that is the moment of the choice (KB.as), not of the message.
+  UI.toast = (msg, fn, label, key) => { const id = uid(), step = KB.as || ++KB.step; setToasts(t => [...(key ? t.filter(x => x.key !== key) : t).slice(-2), { id, msg, fn, label, key, step }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
   UI.openTask = id => setDetail(id); UI.quickAdd = d => setQa(d || {}); UI.confirm = o => setDlg(o); UI.form = f => setForm(f); UI.notNeeded = (id, then) => { nnThen.current = then || null; setNn(id); };
   UI.settings = sec => setPrefs(sec || 'general'); UI.search = () => setFind(true); UI.closeSide = () => setDrawer(false);
   const toggleSide = () => { if (isPhone()) setDrawer(d => !d); else setSideOpen(o => { ls.set('side', !o); return !o; }); };
@@ -266,6 +267,9 @@ function App() {
     let gAt = 0, zUndid = false;
     const onKey = e => {
       const s = live.current;
+      // A key that belongs to text being composed with an input method (Japanese) is the input method's own: the Esc
+      // that cancels the composition closes nothing here, and no shortcut runs on such a key.
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         if (e.repeat) return;                                                                // a held Esc closes one layer, not everything under it
         if (s.pops.length) setPops(p => p.slice(0, -1)); else if (s.dlg) setDlg(null); else if (s.nn) setNn(null); else if (s.form) setForm(null); else if (s.find) setFind(false);
@@ -287,12 +291,13 @@ function App() {
         // his back. Not under a card or a question that is open, and not while a choice is still fading out (its message
         // is not there yet, and the one before it is not what he means).
         // A held Ctrl+Z takes back one step: where its press was an Undo the repeats do nothing more (and eat no text).
+        // Outside a text field there is no text of its own to take back: the browser must not reach into a field that
+        // does not hold the keyboard and empty it.
         if (e.repeat) { if (zUndid) e.preventDefault(); return; }
         zUndid = false;
-        if (s.pops.length || s.dlg || s.nn || s.form) return;
-        if (KB.fading) { if (!typing) e.preventDefault(); return; }
-        const b = [...document.querySelectorAll('.toast button[data-undo]')].pop();
+        const b = s.pops.length || s.dlg || s.nn || s.form || KB.fading ? null : [...document.querySelectorAll('.toast button[data-undo]')].pop();
         if (b && +b.dataset.step > KB.typed) { e.preventDefault(); zUndid = true; b.click(); }
+        else if (!typing) e.preventDefault();
         return;
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey || s.qa || s.find || s.prefs || s.dlg || s.form || s.nn || s.pops.length) return;

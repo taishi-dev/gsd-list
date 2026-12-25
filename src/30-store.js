@@ -159,9 +159,16 @@ const roundOf = t => {
 const nextDate = t => { const r = roundOf(t); return (r && r.next) || null; };
 /** The sub-tasks that were closed in the same step as a closed task: they carry its closing time. */
 const closedWith = t => (t && t.checked && t.completedAt ? descendants(t.id).filter(k => k.checked && k.completedAt === t.completedAt) : []);
-/** Of those, the ones a change of the task's outcome takes along: they still carry the outcome and the reason they got in
-    that step. A sub-task that was given its own outcome or reason afterwards is its own matter. */
-const turnedWith = t => closedWith(t).filter(k => closedAs(k) === closedAs(t) && (k.closedWhy || null) === (t.closedWhy || null));
+/** Of those, the ones a change of the task's outcome takes along: they have the task's outcome and were not changed on
+    their own since that step. A sub-task that was given its own outcome or reason afterwards is its own matter, and
+    stays so when the task's outcome later happens to match it again (ownTurn). The task's own reason may have been
+    reworded since ("Change the reason…" changes only the task): its sub-tasks still follow it. */
+const TURN = /^(Changed to (done|not needed)|(Reason|Result)(: | removed))/;
+/** Whether a sub-task's outcome or reason was changed on its own since the close it shares with the task: its history
+    then has a line about that change which the task's history has no twin of (a change that took it along wrote one
+    line in each, at the same moment). */
+const ownTurn = (k, t) => { const T = Date.parse(t.completedAt) - 1000, at = x => logLines(x).filter(e => Date.parse(e.at) >= T && TURN.test(e.text)).map(e => Date.parse(e.at)), theirs = at(t); return at(k).some(a => !theirs.some(b => Math.abs(a - b) < 1000)); };
+const turnedWith = t => closedWith(t).filter(k => closedAs(k) === closedAs(t) && !ownTurn(k, t));
 const sameDue = (a, b) => !!a && !!b && (a.date || null) === (b.date || null) && (a.time || null) === (b.time || null) && (a.string || '') === (b.string || '') && !!a.recurring === !!b.recurring;
 const OPENED = { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null };
 const isOverdue = (t, today) => !!(t.due && t.due.date && (t.due.date < today));
@@ -224,8 +231,9 @@ const A = {
     const stands = k => { const c = S.tasks.get(k); return !!c && !!c.checked && closedAs(c) === as && (c.closedWhy || null) === why; };   // still as this step left it
     if (t.checked) {
       // The history keeps what the close itself was. A task closed outside the app (by a Claude session, or before the
-      // app wrote such lines) has no line for it: it gets one now, in the words of the close as it stands, before those change.
-      const say = k => { if (!closingSaid(k)) patch('tasks', k.id, { log: { ...(k.log || {}), [logKey()]: { at: k.completedAt, by: k.closedBy === 'claude' ? 'claude' : k.closedBy === 'you' ? 'you' : 'app', text: closeNote(closedAs(k), closedWhy(k)) } } }); };
+      // app wrote such lines) has no line for it: it gets one now, before the fields change again. It says what is still
+      // known of that close (closingLine): after an earlier change that is less than today's fields say.
+      const say = k => { const cl = closingLine(k); if (cl) patch('tasks', k.id, { log: { ...(k.log || {}), [logKey()]: cl } }); };
       if (t.closedAs === as) {                      // same outcome: only the line changes
         const old = t.closedWhy || null; if (why === (closedWhy(t) || null)) return;
         say(t); A.updateTask(id, { closedWhy: why });

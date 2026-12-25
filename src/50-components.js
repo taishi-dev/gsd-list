@@ -7,9 +7,12 @@ function toggleShut(key) { if (SHUT.has(key)) SHUT.delete(key); else SHUT.add(ke
 /** KB.key: the last thing he did was press a key, not use the pointer or a finger. It decides whether the keyboard
     follows to the next task when a row leaves the list, and whether a box that opens takes the keyboard on a phone.
     KB.step counts what happens on the page (a message appears, he types) and KB.typed is its value at his latest
-    typing: Ctrl+Z asks them whether anything was typed since the newest message came. KB.fading counts the choices
-    that are still fading out and are not saved yet. KB.pt is where the pointer or the finger last let go. */
-const KB = { key: false, down: new Map(), step: 0, typed: 0, fading: 0, pt: null };
+    typing: Ctrl+Z asks them whether anything was typed since the step behind the newest message was made. KB.fading
+    counts the choices that are still fading out and are not saved yet; KB.as is the count at the moment such a choice
+    was made, for the message that comes when it is saved. KB.pt is where the pointer or the finger last let go. */
+const KB = { key: false, down: new Map(), step: 0, typed: 0, fading: 0, as: 0, pt: null };
+/** Whether an element takes typed text: a text field, not a checkbox, a button or a select. */
+const isText = t => { const tag = t && t.tagName; return !!t && (tag === 'TEXTAREA' || !!t.isContentEditable || (tag === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(t.type || ''))); };
 /** A key that is held down repeats. In this app a repeat never acts: a held Enter presses nothing and sends nothing
     (it only keeps adding lines in a long text), a held Esc closes one thing and not everything under it, a held shortcut
     runs once, and no held key goes on into what its first press opened or moved the keyboard to. Typing goes on only in
@@ -20,8 +23,7 @@ document.addEventListener('keydown', e => {
   if (!/^(Shift|Control|Alt|Meta|CapsLock)$/.test(k)) KB.key = true;
   if (!e.repeat) { KB.down.set(code, a); return; }
   if (/^(Arrow|Page|Home$|End$|Tab$|Backspace$|Delete$|Shift$|Control$|Alt$|Meta$)/.test(k)) return;
-  const t = e.target, tag = t && t.tagName;
-  const text = !!t && (tag === 'TEXTAREA' || !!t.isContentEditable || (tag === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(t.type || '')));
+  const t = e.target, tag = t && t.tagName, text = isText(t);
   let ok;
   if (k === 'Escape') ok = false;
   else if (k === 'Enter') ok = text && tag !== 'INPUT' && KB.down.get(code) === a && !e.ctrlKey && !e.metaKey && !(t.dataset && t.dataset.enter === 'send' && !e.shiftKey);   // only where Enter adds a line, in the field it was pressed in
@@ -32,7 +34,7 @@ document.addEventListener('keyup', e => { KB.down.delete(e.code || String(e.key 
 document.addEventListener('pointerdown', () => { KB.key = false; }, true);
 // where the finger or the mouse really was when it let go (see askClose)
 document.addEventListener('pointerup', e => { KB.pt = { x: e.clientX, y: e.clientY, t: e.timeStamp }; }, true);
-document.addEventListener('input', () => { KB.typed = ++KB.step; }, true);
+document.addEventListener('input', e => { if (isText(e.target)) KB.typed = ++KB.step; }, true);   // typing only: a select or a checkbox that changes is no text
 
 function PopView({ p, close }) {
   const ref = useRef(null), [pos, setPos] = useState(null), sheet = isPhone() && !p.opts.noSheet;
@@ -106,7 +108,7 @@ const Flag = ({ p, s = 18 }) => html`<span style=${{ color: 'var(--p' + p + ')',
 const ProjIcon = ({ p, s = 18 }) => (!p || p.isInbox || p.id === 'inbox' ? html`<${Ic} n="inbox" s=${s}/>` : html`<${Hash} color=${p.color} s=${s}/>`);
 /** Puts the cursor into a field when its box opens. Not on a phone that is used with fingers (the on-screen keyboard
     would cover the box), unless he came here with a keyboard. A narrow window on a computer is not a phone. */
-function useFocus() { const r = useRef(null); useEffect(() => { if (r.current && (KB.key || !(isPhone() && isTouch()))) r.current.focus(); }, []); return r; }
+function useFocus() { const r = useRef(null); useLayoutEffect(() => { if (r.current && (KB.key || !(isPhone() && isTouch()))) r.current.focus(); }, []); return r; }
 
 function Chk({ t, onClick }) {
   const nn = closedAs(t) === 'notneeded';
@@ -125,6 +127,11 @@ function CloseChoice({ t, close, run, kb }) {
   const was = useRef(!!(t && t.checked)), ref = useRef(null), keys = useRef(null), box = useRef(false), gone = !t || !!t.checked !== was.current;
   const home = () => setTimeout(() => kbHome(kb), 0);
   useEffect(() => { if (gone) close(); }, [gone]);
+  // What the card offers (its lines and what else the choice does) is fixed when it opens. When the task changes under
+  // it (another device, a Claude session) so that it would offer something else, or its lines would move away from under
+  // the finger, it closes and says so: a second tap on the same spot never saves what the first tap did not show.
+  const offer = useRef(null), moved = useRef(false), picked = useRef(false);
+  useEffect(() => { if (moved.current) { moved.current = false; close(); UI.toast('This task changed while its card was open. Nothing was saved: tap its circle again.'); } });
   useLayoutEffect(() => {
     const b = ref.current && ref.current.querySelector('button'); if (b) b.focus({ preventScroll: true });
     const h = e => { if (keys.current) keys.current(e); };
@@ -161,7 +168,9 @@ function CloseChoice({ t, close, run, kb }) {
     rd && rd.last ? 'Its last time: it does not repeat after this.' : rd && rd.unread ? 'It repeats (' + clip(String(t.due.string), 40) + '), but the app cannot work out its next date: this closes it for good.' : '',
   ].filter(Boolean);
   const name = plainText(titleOf(t)) || 'This task';
-  const pick = (fn, opens) => e => { if (e) e.stopPropagation(); box.current = !!opens; kb.all = [...document.querySelectorAll('.chk')]; close(); fn(); };
+  const now = rows.map(r => r[2]).join('|') + '#' + (more || '') + '#' + notes.join('|');
+  if (offer.current == null) offer.current = now; else if (offer.current !== now && !picked.current) moved.current = true;
+  const pick = (fn, opens) => e => { if (e) e.stopPropagation(); if (moved.current) return; picked.current = true; box.current = !!opens; kb.all = [...document.querySelectorAll('.chk')]; close(); fn(); };
   // A card that scrolls inside brings the line that has the keyboard into sight. Only the card scrolls, never the page behind it.
   const show = b => {
     const p = b.closest('.pop'); if (!p || p.scrollHeight <= p.clientHeight + 1) return;
@@ -205,7 +214,11 @@ function CloseChoice({ t, close, run, kb }) {
 }
 /** Opens the close step on a circle, at the point that was tapped. `run` lets the row fade before the task leaves the list. */
 function askClose(e, t, run) {
-  const el = e.currentTarget, r = el.getBoundingClientRect(), x = (r.left + r.right) / 2;
+  const el = e.currentTarget;
+  // A key press on a circle that was scrolled out of sight (it kept the keyboard while the list moved): the circle is
+  // brought back into sight first, so that the card opens where it can be seen and never above the window.
+  if (!(e.detail > 0)) { const v = el.getBoundingClientRect(), h = document.elementFromPoint((v.left + v.right) / 2, (v.top + v.bottom) / 2); if (!h || !el.contains(h)) el.scrollIntoView({ block: 'center' }); }
+  const r = el.getBoundingClientRect(), x = (r.left + r.right) / 2;
   // At the edge of the screen a browser may report a tap at the middle of the circle instead of where the finger was:
   // the card is laid on the finger, so that the second tap on the same spot finds its first line.
   const pt = KB.pt, cy = e.detail > 0 && pt && e.timeStamp - pt.t < 700 && Math.abs(pt.x - e.clientX) < 30 && Math.abs(pt.y - e.clientY) < 30 ? pt.y : e.clientY;
@@ -233,7 +246,8 @@ function kbHome(kb) {
 }
 function useComplete(t) {
   const [going, setGoing] = useState(false);
-  const fade = fn => { setGoing(true); KB.fading++; setTimeout(() => { KB.fading--; fn(); setGoing(false); }, 240); };
+  // The choice is made now and saved after the fade: what he types in between comes after it (see Ctrl+Z).
+  const fade = fn => { setGoing(true); KB.fading++; const s0 = ++KB.step; setTimeout(() => { KB.fading--; KB.as = s0; try { fn(); } finally { KB.as = 0; } setGoing(false); }, 240); };
   return [going, e => { if (!going) askClose(e, t, fade); }];
 }
 
