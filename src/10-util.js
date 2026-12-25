@@ -17,6 +17,7 @@ const WD3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const cx = (...a) => a.filter(Boolean).join(' ');
 const stop = e => e.stopPropagation();
 const isPhone = () => window.matchMedia('(max-width:750px)').matches;
+const isTouch = () => window.matchMedia('(pointer:coarse)').matches;     // fingers, not a mouse: putting the cursor into a text field would raise the on-screen keyboard
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const ls = {

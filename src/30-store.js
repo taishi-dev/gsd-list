@@ -147,6 +147,11 @@ const projName = id => { const p = projOf(id); return p ? p.name : 'Inbox'; };
 const sectionsOf = pid => [...S.sections.values()].filter(s => s.projectId === pid).sort(byOrder);
 const labelList = () => [...S.labels.values()].sort(byOrder);
 const dateOpts = () => ({ today: todayYmd(), dmy: false });
+/** The date a repeating task moves to after its present one. Null when it does not repeat, or when this is its last time. */
+const nextDate = t => { if (!(t && t.due && t.due.recurring && t.due.string)) return null; const sp = DateNL.spec(t.due.string, dateOpts()); return (sp && DateNL.next(sp, t.due.date, todayYmd())) || null; };
+/** The sub-tasks that were closed in the same step as a closed task: they carry its closing time. */
+const closedWith = t => (t && t.checked && t.completedAt ? descendants(t.id).filter(k => k.checked && k.completedAt === t.completedAt) : []);
+const OPENED = { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null };
 const isOverdue = (t, today) => !!(t.due && t.due.date && (t.due.date < today));
 const activeCount = pid => (ix().byProj.get(pid) || []).filter(t => !t.checked).length;
 
@@ -185,13 +190,16 @@ const A = {
   /** A repeating task moves to its next date instead of closing. how: 'done', or 'skip' when it is not needed this time.
       Returns false when the task does not repeat (or has no next date), so the caller closes it. */
   nextRound(id, how, why) {
-    const t = S.tasks.get(id); if (!t || t.checked || !(t.due && t.due.recurring && t.due.string)) return false;
-    const sp = DateNL.spec(t.due.string, dateOpts()), nx = sp ? DateNL.next(sp, t.due.date, todayYmd()) : null;
-    if (!nx) return false;
-    const prev = t.due, next = dueInfo({ date: nx }, S.settings).text;
+    const t = S.tasks.get(id), nx = t && !t.checked ? nextDate(t) : null; if (!nx) return false;
+    const prev = t.due, prevLast = t.lastCompletedAt || null, next = dueInfo({ date: nx }, S.settings).text;
     if (how === 'skip') A.updateTask(id, { due: { ...t.due, date: nx } }, 'Not needed this time' + (why ? ': ' + noDot(why) : '') + '. Next: ' + fmtDay(nx, S.settings, true));
     else A.updateTask(id, { due: { ...t.due, date: nx }, lastCompletedAt: nowIso() });
-    UI.toast((how === 'skip' ? 'Skipped this time. Next: ' : 'Completed. Next: ') + next, () => A.updateTask(id, { due: prev }));
+    // Undo gives the date back, and with it the time of the round completed before. Like every Undo here it first looks
+    // whether the task still stands where this step left it: a later step or another device must not be written over.
+    UI.toast((how === 'skip' ? 'Skipped this time. Next: ' : 'Completed. Next: ') + next, () => {
+      const c = S.tasks.get(id); if (!c || c.checked || !c.due || c.due.date !== nx) return;
+      A.updateTask(id, how === 'skip' ? { due: prev } : { due: prev, lastCompletedAt: prevLast }, 'Undone: back to ' + fmtDay(prev.date, S.settings, true));
+    }, null, id);
     return true;
   },
   /** A task leaves the list with an outcome: as = 'done' or 'notneeded', why = one optional line. Its open sub-tasks close
@@ -199,31 +207,35 @@ const A = {
   closeTask(id, as, why) {
     const t = S.tasks.get(id); if (!t) return;
     as = as === 'notneeded' ? 'notneeded' : 'done'; why = String(why || '').trim() || null;
+    const stands = k => { const c = S.tasks.get(k); return !!c && !!c.checked && closedAs(c) === as && (c.closedWhy || null) === why; };   // still as this step left it
     if (t.checked) {
       if (t.closedAs === as) {                      // same outcome: only the line changes
         const old = t.closedWhy || null; if (why === (closedWhy(t) || null)) return;
         A.updateTask(id, { closedWhy: why });
-        UI.toast(as === 'notneeded' ? 'Reason saved' : 'Saved', () => A.updateTask(id, { closedWhy: old }));
+        UI.toast(as === 'notneeded' ? 'Reason saved' : 'Saved', () => { if (stands(id)) A.updateTask(id, { closedWhy: old }); }, null, id);
         return;
       }
-      const same = [t, ...descendants(id).filter(k => k.checked && k.completedAt === t.completedAt)];
+      const same = [t, ...closedWith(t)];
       const before = same.map(k => ({ id: k.id, closedAs: closedAs(k), closedWhy: k.closedWhy || null, closedBy: k.closedBy || 'you' }));
       same.forEach(k => A.updateTask(k.id, { closedAs: as, closedWhy: why, closedBy: 'you' }));
-      UI.toast(as === 'notneeded' ? 'Changed to not needed' : 'Changed to done', () => before.forEach(b => A.updateTask(b.id, { closedAs: b.closedAs, closedWhy: b.closedWhy, closedBy: b.closedBy })));
+      UI.toast(as === 'notneeded' ? 'Changed to not needed' : 'Changed to done', () => before.forEach(b => { if (stands(b.id)) A.updateTask(b.id, { closedAs: b.closedAs, closedWhy: b.closedWhy, closedBy: b.closedBy }); }), null, id);
       return;
     }
     const all = [t, ...descendants(id).filter(k => !k.checked)], n = all.length;
     const f = { checked: true, completedAt: nowIso(), closedAs: as, closedWhy: why, closedBy: 'you' };
     all.forEach(k => A.updateTask(k.id, f));
     UI.toast(as === 'notneeded' ? (n > 1 ? n + ' tasks closed as not needed' : 'Closed as not needed') : n + (n > 1 ? ' tasks completed' : ' task completed'),
-      () => all.forEach(k => A.reopenTask(k.id)));
+      () => all.forEach(k => { const c = S.tasks.get(k.id); if (c && c.checked && c.completedAt === f.completedAt) A.updateTask(k.id, OPENED); }), null, id);
   },
-  /** say: show "Reopened" with an Undo that gives the outcome, the reason and the closing time back. */
+  /** Reopens a closed task, and with it the sub-tasks that were closed in the same step.
+      say: show a message with an Undo that gives each of them its outcome, its reason and its closing time back. */
   reopenTask(id, say) {
     const t = S.tasks.get(id); if (!t || !t.checked) return;
-    const was = { checked: true, completedAt: t.completedAt || null, closedAs: closedAs(t), closedWhy: t.closedWhy || null, closedBy: t.closedBy || null };
-    A.updateTask(id, { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null });
-    if (say) UI.toast('Reopened', () => A.updateTask(id, was));
+    const all = [t, ...closedWith(t)];
+    const was = all.map(k => [k.id, { checked: true, completedAt: k.completedAt || null, closedAs: closedAs(k), closedWhy: k.closedWhy || null, closedBy: k.closedBy || null }]);
+    all.forEach(k => A.updateTask(k.id, OPENED));
+    if (say) UI.toast(all.length > 1 ? all.length + ' tasks reopened' : 'Reopened',
+      () => was.forEach(([k, f]) => { const c = S.tasks.get(k); if (c && !c.checked) A.updateTask(k, f, 'Reopening undone'); }), null, id);
   },
   /** Move a task (and its subtasks) to a project, section or parent, optionally before another task. */
   moveTask(id, to) {

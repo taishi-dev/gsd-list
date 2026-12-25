@@ -1,5 +1,5 @@
 // Runs the built page against an in-memory database filled with the made-up list from seed.js.
-// node test/ui.test.js [desktop | phone | dark | close | closephone]   (no word: everything)
+// node test/ui.test.js [desktop | phone | dark | close | closekeys | closewhere | closefit | closephone]   (no word: everything)
 const { chromium, open, shot, nav, check, state, PAGE } = require('./harness');
 const only = process.argv[2] || 'all';
 
@@ -157,10 +157,17 @@ const only = process.argv[2] || 'all';
     t = await T('Return the library books');
     check('a ready reason plus own words are saved as one line', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Plan changed: taking the train instead' && t.closedBy === 'you', brief(t));
     await undo('Closed as not needed');
+    // the 240 ms in which the row fades: the choice is not saved over an outcome that arrived meanwhile (another device, a Claude session)
+    await tapAt('Return the library books'); await page.locator('.cc .chip', { hasText: 'Plan changed' }).click();
+    await page.evaluate(() => { const k = window.__yk; k.A.closeTask([...k.S.tasks.values()].find(v => v.content === 'Return the library books').id, 'done', 'Returned at the branch'); });
+    await page.waitForTimeout(450); t = await T('Return the library books');
+    check('a close that arrives while the row fades is not written over', !!t && t.checked && t.closedAs === 'done' && t.closedWhy === 'Returned at the branch', brief(t));
+    await page.evaluate(() => { const k = window.__yk; k.A.reopenTask([...k.S.tasks.values()].find(v => v.content === 'Return the library books').id); }); await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
     // the keyboard: Enter on the circle, then N, or Enter again for done
-    await row('Return the library books').locator('.chk').focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(80);
-    cd = await card([0, 0]);
-    check('Enter on the circle opens the card on it, with "Done" in focus', !!cd && cd.onCircle === false && /^Done/.test(cd.focus) && cd.inside, JSON.stringify(cd));
+    const centre = async c => { const b = await row(c).locator('.chk').boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+    await row('Return the library books').locator('.chk').focus(); xy = await centre('Return the library books'); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(80);
+    cd = await card(xy);
+    check('Enter on the circle opens the card on it, with "Done" in focus', !!cd && cd.under && cd.onCircle && /^Done/.test(cd.focus) && cd.inside, JSON.stringify(cd));
     await page.keyboard.press('n'); await page.waitForTimeout(450);
     t = await T('Return the library books'); check('the key N means not needed', !!t && t.checked && t.closedAs === 'notneeded', brief(t));
     await undo('Closed as not needed');
@@ -199,6 +206,21 @@ const only = process.argv[2] || 'all';
     t = await T('Stretch for ten minutes');
     check('circle, second click: done this time, next date', !!t && !t.checked && t.due.date === '2026-11-11' && !!t.lastCompletedAt && /Completed\. Next: /.test(await page.locator('.toast').last().innerText()), brief(t));
     await undo('Completed. Next');
+    t = await T('Stretch for ten minutes'); h = await hist('Stretch for ten minutes');
+    check('undo of "done this time": the date and the time of the round before are as they were, and the history says so', !!t && !t.checked && t.due.date === '2026-11-10' && !t.lastCompletedAt && h[h.length - 1] === 'you: Undone: back to 10 Nov 2026', brief(t) + ' last=' + (t && t.lastCompletedAt) + ' | ' + h.join(' | '));
+    xy = await tapAt('Stretch for ten minutes'); await page.mouse.click(xy[0], xy[1]); await page.waitForTimeout(200);
+    await page.evaluate(() => { const k = window.__yk, x = [...k.S.tasks.values()].find(v => v.content === 'Stretch for ten minutes'); k.A.updateTask(x.id, { due: { ...x.due, date: '2026-11-20' } }); }); await page.waitForTimeout(100);
+    await undo('Completed. Next');
+    t = await T('Stretch for ten minutes');
+    check('an Undo that no longer fits the task changes nothing', !!t && t.due.date === '2026-11-20' && !!t.lastCompletedAt, brief(t));
+    await page.evaluate(() => { const k = window.__yk, x = [...k.S.tasks.values()].find(v => v.content === 'Stretch for ten minutes'); k.A.updateTask(x.id, { due: { ...x.due, date: '2026-11-10' }, lastCompletedAt: null }); }); await page.waitForTimeout(100);
+    // the last time of a repeating task: it closes like any other task, the card says so, and "Skip this time" is not offered
+    await page.evaluate(() => { window.__yk.A.addTask({ content: 'Water the balcony herbs', due: { date: '2026-11-10', time: null, string: 'every day until 2026-11-10', recurring: true } }); }); await page.waitForTimeout(150);
+    xy = await tapAt('Water the balcony herbs'); cd = await card(xy);
+    check('on its last date a repeating task gets the normal card, with a note', !!cd && cd.rows === 'Done|Not needed' && /^Plan changed\|/.test(cd.chips) && cd.note === 'Its last time: it does not repeat after this.' && cd.under, JSON.stringify(cd));
+    await page.locator('.cc .chip', { hasText: 'Other' }).click(); await page.waitForSelector('.nn-dlg');
+    check('and the box does not offer "Skip this time" then', (await page.locator('.nn-dlg .seg').count()) === 0 && (await page.locator('.nn-dlg button[type=submit]').innerText()) === 'Mark not needed');
+    await page.keyboard.press('Escape'); await page.waitForTimeout(120);
     await tapAt('Read the Bloomberg market wrap'); await page.locator('.cc .mi', { hasText: 'stop for good' }).click(); await page.waitForSelector('.nn-dlg');
     check('"Say why, or stop for good…" opens the box with both choices', (await page.locator('.nn-dlg .seg button').allInnerTexts()).join('|') === 'Skip this time|Stop for good');
     await page.keyboard.press('Escape'); await page.waitForTimeout(120);
@@ -220,6 +242,18 @@ const only = process.argv[2] || 'all';
     // sub-tasks leave with their parent
     const fam = () => page.evaluate(() => ['Move to the new apartment', 'Book the moving van', 'Pack the kitchen boxes', 'Change the address at the bank'].map(c => { const x = [...window.__yk.S.tasks.values()].find(v => v.content === c); return [x.checked, x.closedAs || '', x.closedWhy || ''].join('/'); }).join(' | '));
     const moveId = (await T('Move to the new apartment')).id, why = 'Plan changed: staying one more year';
+    await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+    xy = await tapAt('Move to the new apartment'); await page.mouse.click(xy[0], xy[1]); await page.waitForTimeout(450);
+    check('card, "Done" on a parent: its open sub-tasks are done with it, the one done before keeps its own closing', (await fam()) === 'true/done/ | true/done/ | true/done/ | true/done/' && /3 tasks completed/.test(await page.locator('.toast').last().innerText()), await fam());
+    await undo('3 tasks completed');
+    check('its undo opens exactly those three again', (await fam()) === 'false// | false// | false// | true/done/', await fam());
+    // an older Undo must not write over a newer state: one sub-task is closed again, a minute later, before the first Undo is used
+    xy = await tapAt('Move to the new apartment'); await page.mouse.click(xy[0], xy[1]); await page.waitForTimeout(450);
+    await page.evaluate(() => { window.__YK_NOW__ = '2026-11-10T18:31:00+09:00'; const k = window.__yk, id = [...k.S.tasks.values()].find(v => v.content === 'Book the moving van').id; k.A.reopenTask(id, true); k.A.closeTask(id, 'notneeded', 'Duplicate'); }); await page.waitForTimeout(150);
+    check('a newer message about the same task replaces the older one', (await page.locator('.toast').allInnerTexts()).map(x => x.replace(/\s*\n\s*/g, ' / ')).join(' | ') === '3 tasks completed / Undo | Closed as not needed / Undo', (await page.locator('.toast').allInnerTexts()).join(' | ').replace(/\s*\n\s*/g, ' / '));
+    await undo('3 tasks completed');
+    check('an older Undo leaves alone the task that was closed again after it', (await fam()) === 'false// | true/notneeded/Duplicate | false// | true/done/', await fam());
+    await page.evaluate(() => { const k = window.__yk; k.A.reopenTask([...k.S.tasks.values()].find(v => v.content === 'Book the moving van').id); window.__YK_NOW__ = '2026-11-10T18:30:00+09:00'; }); await page.waitForTimeout(100);
     await page.evaluate(([id, w]) => window.__yk.A.closeTask(id, 'notneeded', w), [moveId, why]); await page.waitForTimeout(150);
     check('open sub-tasks close the same way as the parent; one already done stays done', (await fam()) === ['true/notneeded/' + why, 'true/notneeded/' + why, 'true/notneeded/' + why, 'true/done/'].join(' | ') && /3 tasks closed as not needed/.test(await page.locator('.toast').last().innerText()), await fam());
     await page.evaluate(id => window.__yk.A.closeTask(id, 'done'), moveId); await page.waitForTimeout(150);
@@ -273,14 +307,15 @@ const only = process.argv[2] || 'all';
     await stat();
     check('an open task has its statuses plus both ways to close', (await page.locator('.pop .mi .tx').allInnerTexts()).join('|') === 'Automatic|Not started|Ongoing|Waiting|Done|Not needed…');
     await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.waitForTimeout(120);
-    xy = await tapAt('Reply to the survey'); cd = await card(xy); t = await T('Reply to the survey');
+    xy = await tapAt('Reply to the survey'); cd = await card(xy); t = await T('Reply to the survey'); const was0 = t;
     check('the cross of a not-needed task asks too: Reopen comes first, nothing is changed yet', !!cd && cd.rows === 'Reopen|Change to done|Change the reason…' && cd.chips === '' && cd.under && !!t && t.checked && t.closedAs === 'notneeded', JSON.stringify(cd));
     await page.mouse.click(xy[0], xy[1]); await page.waitForTimeout(200);
     t = await T('Reply to the survey');
     check('a second click on the same spot reopens it', !!t && !t.checked && t.closedAs == null && /Reopened/.test(await page.locator('.toast').last().innerText()), brief(t));
     await undo('Reopened');
-    t = await T('Reply to the survey');
-    check('undo of a reopen gives the outcome and the reason back', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Too late' && !!t.completedAt, brief(t));
+    t = await T('Reply to the survey'); h = await hist('Reply to the survey');
+    check('undo of a reopen gives the outcome, the reason, who closed it and when back, exactly', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy === 'Too late' && !!was0.completedAt && t.completedAt === was0.completedAt && (t.closedBy || null) === (was0.closedBy || null), brief(t) + ' was ' + brief(was0));
+    check('history after that undo: "Reopened", then "Reopening undone", and no second closing line', h.slice(-2).join(' | ') === 'you: Reopened | you: Reopening undone' && h.filter(x => /Not needed|Completed/.test(x)).length === 1, h.join(' | '));
     await page.locator('.closed-f button', { hasText: 'All' }).click(); await page.waitForTimeout(120);
     xy = await tapAt('Buy the textbook'); cd = await card(xy);
     check('the check mark of a done task offers Reopen and the change', !!cd && cd.rows === 'Reopen|Change to not needed…' && cd.under, JSON.stringify(cd));
@@ -293,6 +328,22 @@ const only = process.argv[2] || 'all';
     await undo('Changed to not needed');
     t = await T('Buy the textbook');
     check('undo puts it back to done, with its result and who closed it', !!t && t.checked && t.closedAs === 'done' && t.closedWhy === 'Bought the used copy at the campus store' && t.closedBy === 'claude', brief(t));
+    const tb0 = t; await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+    await tapAt('Buy the textbook'); await page.keyboard.press('r'); await page.waitForTimeout(200);
+    t = await T('Buy the textbook'); check('the key R reopens', !!t && !t.checked && t.closedAs == null && t.completedAt == null, brief(t));
+    await undo('Reopened');
+    t = await T('Buy the textbook'); h = await hist('Buy the textbook');
+    check('undo of reopening a task that Claude closed: still closed by Claude, at the same time, with its result', !!t && t.checked && t.closedAs === 'done' && t.closedBy === 'claude' && t.completedAt === tb0.completedAt && t.closedWhy === tb0.closedWhy, brief(t));
+    check('and the history does not say that you completed it', !h.some(x => /^you: Completed/.test(x)) && h[h.length - 1] === 'you: Reopening undone', h.join(' | '));
+    // Reopen on a parent takes the sub-tasks along that were closed with it, says so first, and its Undo gives each of them back
+    await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+    xy = await tapAt('Move to the new apartment'); cd = await card(xy);
+    check('the card of a closed parent says that its sub-tasks reopen with it', !!cd && cd.rows === 'Reopen|Change to done|Change the reason…' && cd.note === 'Also reopens the 2 sub-tasks closed with it.' && cd.under, JSON.stringify(cd));
+    await page.mouse.click(xy[0], xy[1]); await page.waitForTimeout(200);
+    check('Reopen on a parent reopens the sub-tasks closed with it; the one closed earlier stays closed', (await fam()) === 'false// | false// | false// | true/done/' && /3 tasks reopened/.test(await page.locator('.toast').last().innerText()), await fam());
+    await undo('3 tasks reopened');
+    check('its undo gives each of them the outcome and the reason back', (await fam()) === ['true/notneeded/' + why, 'true/notneeded/' + why, 'true/notneeded/' + why, 'true/done/'].join(' | '), await fam());
+    h = await hist('Book the moving van'); check('history of a sub-task: "Reopened", then "Reopening undone"', h.indexOf('you: Reopening undone') > 0 && h[h.indexOf('you: Reopening undone') - 1] === 'you: Reopened', h.join(' | '));
 
     // deleting is not closing: it asks first
     await nav(page, 'inbox'); const n0 = await size();
@@ -332,6 +383,243 @@ const only = process.argv[2] || 'all';
     check('search offers "Go to Closed"', (await page.locator('.find-l .mi').allInnerTexts()).some(x => /Go to Closed/.test(x))); await page.keyboard.press('Escape');
     check('no page errors (closing)', errs.length === 0, errs.slice(0, 6).join('\n     '));
     await ctx.close();
+  }
+  if (only === 'all' || only === 'closekeys') {
+    // ---- The close card and the keyboard: a held key chooses nothing, the keys stay in the card, and the place in the list is kept.
+    const { ctx, page, errs } = await open(browser, { viewport: { width: 1280, height: 800 } });
+    const T = c => page.evaluate(x => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return t ? JSON.parse(JSON.stringify(t)) : null; }, c);
+    const brief = t => JSON.stringify(t && { checked: t.checked, as: t.closedAs, why: t.closedWhy, by: t.closedBy });
+    const row = c => page.locator('.task', { hasText: c }).first();
+    const undo = async msg => { await page.locator('.toast', { hasText: msg }).last().locator('button', { hasText: 'Undo' }).click(); await page.waitForTimeout(150); };
+    // what is open, and where the keyboard is
+    const st = () => page.evaluate(() => { const a = document.activeElement, cc = document.querySelector('.cc'), tx = a && a.querySelector ? a.querySelector('.tx') : null, cs = a && a !== document.body ? getComputedStyle(a) : null;
+      return { cc: document.querySelectorAll('.cc').length, pops: document.querySelectorAll('.pop').length, find: document.querySelectorAll('.find').length, inCard: !!(cc && cc.contains(a)), up: !!document.querySelector('.pop.up'),
+        on: !a || a === document.body ? 'BODY' : tx ? tx.textContent : a.classList.contains('chip') ? a.textContent : (a.getAttribute('aria-label') || a.id || a.tagName), ring: cs ? cs.outlineStyle + ' ' + cs.outlineWidth + ' ' + a.matches(':focus-visible') : '' }; });
+    const onChk = async c => { const k = row(c).locator('.chk'); await k.scrollIntoViewIfNeeded(); await k.focus(); };
+    const enter = async c => { await onChk(c); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(80); };
+    await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+    const A1 = 'Return the library books', B1 = 'Draft the weekly review';
+    let t, s;
+    // a key that is held down repeats itself: the Enter that opened the card must not press "Done" as well
+    await onChk(A1); await page.keyboard.down('Enter'); await page.waitForTimeout(500); await page.keyboard.down('Enter'); await page.keyboard.down('Enter'); await page.waitForTimeout(120); await page.keyboard.up('Enter'); await page.waitForTimeout(450);
+    t = await T(A1); s = await st();
+    check('Enter held down on the circle only opens the card: nothing is saved', !!t && !t.checked && s.cc === 1 && s.pops === 1 && s.on === 'Done' && (await page.locator('.toast').count()) === 0, brief(t) + ' ' + JSON.stringify(s));
+    check('the line that has the keyboard is clearly marked', s.ring === 'solid 2px true', s.ring);
+    await shot(page, 'nn-d-13-focus');
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); s = await st();
+    check('a reason that has the keyboard is marked too', s.on === 'Plan changed' && s.ring === 'solid 2px true', JSON.stringify(s));
+    await page.keyboard.press('ArrowRight'); s = await st(); const r1 = s.on; await page.keyboard.press('ArrowLeft'); s = await st();
+    check('left and right walk the reasons', r1 === 'Solved itself' && s.on === 'Plan changed', r1 + ' / ' + s.on);
+    for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowDown'); s = await st(); const end = s.on;
+    for (let i = 0; i < 12; i++) await page.keyboard.press('ArrowUp'); s = await st();
+    check('the arrows stop at the ends: no jump from "Done" into the reasons', end === 'Other…' && s.on === 'Done' && s.cc === 1, end + ' / ' + s.on);
+    await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowLeft'); s = await st();
+    check('left and right do nothing on a line', s.on === 'Done' && s.cc === 1, JSON.stringify(s));
+    const walk = []; for (let i = 0; i < 9; i++) { await page.keyboard.press('Tab'); s = await st(); walk.push(s.inCard ? s.on : '!' + s.on); }
+    check('Tab stays in the card and goes round', walk.join('|') === 'Not needed|Plan changed|Solved itself|Someone else did it|Too late|Duplicate|Other…|Done|Not needed', walk.join('|'));
+    await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Shift+Tab'); s = await st();
+    check('Shift+Tab goes back round', s.inCard && s.on === 'Other…', JSON.stringify(s));
+    await page.keyboard.press('Control+k'); await page.waitForTimeout(120); s = await st();
+    check('Ctrl+K does not open search underneath the card', s.find === 0 && s.cc === 1 && s.inCard, JSON.stringify(s));
+    const nm = await page.locator('.cc .cc-t').boundingBox(); await page.mouse.click(nm.x + nm.width / 2, nm.y + nm.height / 2); await page.waitForTimeout(100); s = await st(); t = await T(A1);
+    check('a click on the name line of the card changes nothing and keeps the keyboard in the card', s.cc === 1 && s.inCard && !t.checked, JSON.stringify(s));
+    await page.keyboard.press('Escape'); await page.waitForTimeout(150); s = await st();
+    check('Esc closes the card, and the keyboard is back on the circle', s.cc === 0 && /^Done or not needed: Return the library books/.test(s.on), JSON.stringify(s));
+    await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(80); await page.keyboard.press('d'); await page.waitForTimeout(450);
+    t = await T(A1); check('Enter, then D: done', !!t && t.checked && t.closedAs === 'done' && t.closedWhy == null, brief(t)); await undo('1 task completed');
+    await enter(A1); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Space'); await page.waitForTimeout(450);
+    t = await T(A1); check('arrow down, then Space: not needed', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy == null, brief(t)); await undo('Closed as not needed');
+    await enter(A1); await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await page.waitForTimeout(450);
+    t = await T(A1); check('two arrows down, then Enter: not needed, with the first reason', !!t && t.closedAs === 'notneeded' && t.closedWhy === 'Plan changed', brief(t)); await undo('Closed as not needed');
+    // the place in the list: when a task leaves with the keyboard, the keyboard goes to the next task's circle
+    const ord = await page.evaluate(() => [...document.querySelectorAll('.task .chk')].map(k => k.getAttribute('aria-label'))), nextName = ord[ord.findIndex(x => x.includes(A1)) + 1];
+    await enter(A1); await page.keyboard.press('Enter'); await page.waitForTimeout(550); s = await st(); t = await T(A1);
+    check('after closing with the keyboard, the keyboard is on the next task\'s circle', !!t && t.checked && !!nextName && s.on === nextName && s.cc === 0, JSON.stringify(s) + ' expected ' + nextName);
+    await undo('1 task completed');
+    // the same with the mouse does not move the keyboard to another task
+    const cb = await row(A1).locator('.chk').boundingBox(); await page.mouse.click(cb.x + cb.width / 2, cb.y + cb.height / 2); await page.waitForSelector('.cc'); await page.mouse.click(cb.x + cb.width / 2, cb.y + cb.height / 2); await page.waitForTimeout(550); s = await st();
+    check('after closing with the mouse, the keyboard is not moved to another task', s.on === 'BODY' && s.cc === 0, JSON.stringify(s));
+    await undo('1 task completed');
+    // low in the window the card is turned over: the arrows follow what is seen
+    await row(B1).evaluate(e => e.scrollIntoView({ block: 'end' })); await page.waitForTimeout(120);
+    await row(B1).locator('.chk').focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(80); s = await st();
+    const seen = await page.evaluate(() => [...document.querySelectorAll('.cc button')].map(b => [Math.round(b.getBoundingClientRect().top), b.getBoundingClientRect().left, (b.querySelector('.tx') || b).textContent]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]).join('|'));
+    check('low in the window the card opens upward: "Done" is its lowest line and has the keyboard', s.up && s.on === 'Done' && seen === 'Plan changed|Solved itself|Someone else did it|Too late|Duplicate|Other…|Not needed|Done', JSON.stringify(s) + ' ' + seen);
+    await page.keyboard.press('ArrowDown'); s = await st(); const d1 = s.on; await page.keyboard.press('ArrowUp'); s = await st(); const u1 = s.on; await page.keyboard.press('ArrowUp'); s = await st();
+    check('there the arrows follow what is seen: up from "Done" is "Not needed", then the reasons', d1 === 'Done' && u1 === 'Not needed' && s.on === 'Other…', [d1, u1, s.on].join(' / '));
+    await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter'); await page.waitForTimeout(450);
+    t = await T(B1); check('and Enter saves the line that is marked', !!t && t.checked && t.closedAs === 'notneeded' && t.closedWhy == null, brief(t)); await undo('Closed as not needed');
+    // search: the card gives the keyboard back to the search box
+    await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); }); await page.keyboard.press('/'); await page.waitForSelector('.find input'); await page.keyboard.type('the'); await page.waitForTimeout(150);
+    let fc = await page.locator('.find-l .chk').first().boundingBox(); await page.mouse.click(fc.x + fc.width / 2, fc.y + fc.height / 2); await page.waitForSelector('.cc'); await page.waitForTimeout(80); s = await st();
+    check('search: the circle of a result opens the card', s.cc === 1 && s.on === 'Done' && s.find === 1, JSON.stringify(s));
+    await page.keyboard.press('Escape'); await page.waitForTimeout(150); s = await st();
+    check('search: after Esc the search is still open and the keyboard is back in the search box', s.cc === 0 && s.find === 1 && s.on === 'Search', JSON.stringify(s));
+    await page.keyboard.type('x'); check('search: typing goes on where it was', (await page.locator('#search-in').inputValue()) === 'thex', await page.locator('#search-in').inputValue());
+    await page.locator('#search-in').fill('library books'); await page.waitForTimeout(150);
+    fc = await page.locator('.find-l .chk').first().boundingBox(); await page.mouse.click(fc.x + fc.width / 2, fc.y + fc.height / 2); await page.waitForSelector('.cc'); await page.mouse.click(fc.x + fc.width / 2, fc.y + fc.height / 2); await page.waitForTimeout(450);
+    t = await T(A1); s = await st();
+    check('search: a second click closes the result as done, and the keyboard is back in the search box', !!t && t.checked && t.closedAs === 'done' && s.find === 1 && s.on === 'Search', brief(t) + ' ' + JSON.stringify(s));
+    await undo('1 task completed'); await page.keyboard.press('Escape'); await page.waitForTimeout(120);
+    // the Not needed box takes the keyboard itself; Ctrl+K does not open search underneath it
+    await enter(A1); await page.locator('.cc .chip', { hasText: 'Other' }).click(); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(250);
+    check('"Other…" hands the keyboard to the box for his own words', (await page.evaluate(() => document.activeElement && document.activeElement.id)) === 'nn-why');
+    await page.keyboard.press('Control+k'); await page.waitForTimeout(120);
+    check('Ctrl+K does not open search underneath the Not needed box', (await page.locator('.find').count()) === 0 && (await page.locator('.nn-dlg').count()) === 1);
+    await page.keyboard.press('Escape'); await page.waitForTimeout(120);
+    check('no page errors (keys)', errs.length === 0, errs.slice(0, 6).join('\n     '));
+    await ctx.close();
+    // a narrow window on a computer is laid out like a phone, but it has a keyboard: the card takes the keyboard there too
+    const nw = await open(browser, { viewport: { width: 700, height: 800 } }), pg = nw.page;
+    const TN = c => pg.evaluate(x => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return t ? JSON.parse(JSON.stringify(t)) : null; }, c);
+    const sn = () => pg.evaluate(() => { const a = document.activeElement, cc = document.querySelector('.cc'); return { pops: document.querySelectorAll('.pop').length, inCard: !!(cc && cc.contains(a)), on: a && a.querySelector && a.querySelector('.tx') ? a.querySelector('.tx').textContent : (a ? a.tagName : '') }; });
+    await pg.goto(PAGE + '#inbox'); await pg.waitForSelector('.vh h1'); await pg.waitForTimeout(200);
+    const kn = pg.locator('.task', { hasText: A1 }).first().locator('.chk'); await kn.scrollIntoViewIfNeeded(); await kn.focus();
+    await pg.keyboard.down('Enter'); await pg.waitForTimeout(500); await pg.keyboard.down('Enter'); await pg.keyboard.down('Enter'); await pg.waitForTimeout(120); await pg.keyboard.up('Enter'); await pg.waitForTimeout(450);
+    t = await TN(A1); s = await sn();
+    check('narrow window: Enter held down opens one card, with the keyboard on "Done", and saves nothing', !!t && !t.checked && s.pops === 1 && s.inCard && s.on === 'Done', brief(t) + ' ' + JSON.stringify(s));
+    await pg.keyboard.press('n'); await pg.waitForTimeout(450); t = await TN(A1); s = await sn();
+    check('narrow window: the key N means not needed', !!t && t.checked && t.closedAs === 'notneeded' && s.pops === 0, brief(t) + ' ' + JSON.stringify(s));
+    check('no page errors (narrow window)', nw.errs.length === 0, nw.errs.slice(0, 6).join('\n     '));
+    await nw.ctx.close();
+  }
+  if (only === 'all' || only === 'closewhere') {
+    // ---- The same card on every circle: board cards, the Matrix, search results and the task screen, on a computer and on a phone.
+    for (const [name, opts, touch] of [['computer', { viewport: { width: 1440, height: 900 } }, false], ['phone', { viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true }, true]]) {
+      const { ctx, page, errs } = await open(browser, opts);
+      const point = async (x, y) => { if (touch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y); };
+      // one tap on the circle: the card, with its first line under the pointer and nothing saved. A second tap on the same spot: saved.
+      const twice = async (label, loc) => {
+        await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+        await loc.scrollIntoViewIfNeeded(); await page.waitForTimeout(60);
+        const b = await loc.boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2, title = (await loc.getAttribute('aria-label')).replace(/^Done or not needed: /, '');
+        const read = () => page.evaluate(n => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === n); return t ? { checked: !!t.checked, as: t.closedAs || null, by: t.closedBy || null, due: t.due ? t.due.date : null, last: t.lastCompletedAt || null } : null; }, title);
+        const t0 = await read();
+        await point(x, y); await page.waitForSelector('.cc'); await page.waitForTimeout(100);
+        const c = await page.evaluate(([x, y]) => { const cc = document.querySelector('.cc'), f = cc.querySelector('button'), hit = document.elementFromPoint(x, y); return { first: f.querySelector('.tx').textContent, hitFirst: !!hit && f.contains(hit), name: cc.querySelector('.cc-t').textContent, cards: document.querySelectorAll('.cc').length }; }, [x, y]);
+        const t1 = await read();
+        await point(x, y); await page.waitForTimeout(450);
+        const t2 = await read(), saved = c.first === 'Done' ? !!t2 && t2.checked && t2.as === 'done' && t2.by === 'you' : c.first === 'Done this time' ? !!t2 && !t2.checked && t2.due !== t0.due && !!t2.last : false;
+        check(name + ', ' + label + ': one tap asks and saves nothing, the first line is under the pointer, a second tap on the same spot saves it',
+          !!t0 && !t0.checked && JSON.stringify(t1) === JSON.stringify(t0) && c.hitFirst && c.cards === 1 && c.name === title && saved, JSON.stringify(c) + ' ' + JSON.stringify(t0) + ' -> ' + JSON.stringify(t2));
+        const u = page.locator('.toast button', { hasText: 'Undo' }).last(); if (await u.count()) { if (touch) await u.tap(); else await u.click(); } await page.waitForTimeout(200);
+        const t3 = await read(); check(name + ', ' + label + ': Undo puts it back', !!t3 && !t3.checked && t3.due === t0.due && t3.last === t0.last, JSON.stringify(t3));
+      };
+      await page.goto(PAGE + '#today'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(250);
+      await twice('Today', page.locator('.card .chk, .task .chk').first());
+      await nav(page, 'upcoming'); await twice('Upcoming', page.locator('.card .chk, .task .chk').first());
+      await nav(page, 'matrix');
+      if (touch) { await page.locator('.bx .mq.q1 .mq-h').tap(); await page.waitForSelector('.mx.one .mq.q1'); await page.waitForTimeout(150); }
+      await twice('Matrix', page.locator(touch ? '.mx.one .mt .chk' : '.mq.q1 .mt .chk').first());
+      await twice('Matrix, last item of the block', page.locator(touch ? '.mx.one .mt .chk' : '.mq.q1 .mt .chk').last());
+      await nav(page, 'inbox');
+      await page.evaluate(() => window.__yk.UI.search()); await page.waitForSelector('#search-in'); await page.locator('#search-in').fill('the'); await page.waitForTimeout(200);
+      await twice('search result', page.locator('.find-l .chk').first());
+      await twice('search result, further down', page.locator('.find-l .chk').nth(5));
+      check(name + ', search: the search is still open afterwards', (await page.locator('.find').count()) === 1);
+      await page.evaluate(() => { const k = window.__yk; document.querySelector('.find [aria-label="Close search"]').click(); k.UI.openTask([...k.S.tasks.values()].find(v => v.content === 'Water the plants').id); }); await page.waitForSelector('.detail'); await page.waitForTimeout(200);
+      await twice('task screen', page.locator('.detail .dt-top .chk').first());
+      check(name + ', task screen: it stays open', (await page.locator('.detail').count()) === 1);
+      check(name + ': no page errors (every circle)', errs.length === 0, errs.slice(0, 6).join('\n     '));
+      await ctx.close();
+    }
+  }
+  if (only === 'all' || only === 'closefit') {
+    // ---- Wherever a circle is on the screen and whatever the size of the window: the first line of the card is under the
+    //      pointer, so a second tap on the same spot can only mean that line. Low windows are the hard case: there the card
+    //      fits neither below nor above the circle.
+    const sizes = [[667, 375, true], [640, 360, true], [844, 390, true], [412, 430, true], [360, 640, true], [412, 915, true], [768, 1024, true], [1280, 400, false], [700, 500, false], [1280, 800, false]];
+    for (const [w, hgt, touch] of sizes) {
+      const { ctx, page, errs } = await open(browser, touch ? { viewport: { width: w, height: hgt }, isMobile: true, hasTouch: true } : { viewport: { width: w, height: hgt } });
+      const P = (touch ? 'touch ' : 'mouse ') + w + 'x' + hgt + ': ';
+      const point = async (x, y) => { if (touch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y); };
+      const T = c => page.evaluate(x => { const all = [...window.__yk.S.tasks.values()], t = all.find(v => v.content === x) || all.find(v => (v.content || '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') === x); return t ? { checked: !!t.checked, as: t.closedAs || null, why: t.closedWhy || null } : null; }, c);
+      // every circle that can be tapped right now (not under a bar, a button or a message), with the task it belongs to
+      const circles = () => page.evaluate(() => [...document.querySelectorAll('.task .chk')].map(k => { const r = k.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y);
+        return hit && k.contains(hit) ? { x, y, r: r.height / 2, name: k.closest('.task').querySelector('.t-content').textContent, rec: !!k.closest('.task').querySelector('.due svg + svg, .m.due svg:nth-of-type(2)') } : null; }).filter(Boolean));
+      const look = xy => page.evaluate(([x, y]) => { const cc = document.querySelector('.cc'); if (!cc) return null; const pop = cc.closest('.pop'), pr = pop.getBoundingClientRect(), bs = [...cc.querySelectorAll(':scope > button.mi')], f = bs[0], fr = f.getBoundingClientRect(), hit = document.elementFromPoint(x, y), a = document.activeElement;
+        const seen = b => { const r = b.getBoundingClientRect(); return Math.round(Math.min(r.bottom, pr.bottom, innerHeight) - Math.max(r.top, pr.top, 0)); };
+        return { first: f.querySelector('.tx').textContent, hitFirst: !!hit && f.contains(hit), hit: hit ? (hit.closest('button') ? hit.closest('button').textContent : String(hit.className)) : 'nothing', margin: Math.round(Math.min(y - fr.top, fr.bottom - y)), up: pop.classList.contains('up'),
+          scrolls: pop.scrollHeight > pop.clientHeight + 1, firstSeen: seen(f), secondSeen: bs[1] ? seen(bs[1]) : 99, lineH: Math.round(fr.height), box: [Math.round(pr.top), Math.round(pr.bottom)], wide: pr.left >= 0 && pr.right <= innerWidth + 0.5,
+          ring: !!a && cc.contains(a) && a.matches(':focus-visible'), cards: document.querySelectorAll('.cc').length }; }, xy);
+      const shutCard = async () => { await page.keyboard.press('Escape'); await page.waitForSelector('.cc', { state: 'detached' }); };
+      const scrollTo = frac => page.evaluate(f => { let e = document.querySelector('.task'); while (e && e !== document.body) { const s = getComputedStyle(e); if (/(auto|scroll)/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 4) break; e = e.parentElement; } if (!e || e === document.body) e = document.scrollingElement; e.scrollTop = Math.round((e.scrollHeight - e.clientHeight) * f); }, frac);
+      await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+      const bad = []; let n = 0, ups = 0, scrolled = 0, rings = 0, rims = 0;
+      for (const frac of [0, 0.35, 0.7, 1]) {
+        await scrollTo(frac); await page.waitForTimeout(100);
+        const cs = await circles(), step = Math.max(1, Math.ceil(cs.length / 9)), pick = cs.filter((_, i) => i % step === 0 || i === cs.length - 1);
+        for (let i = 0; i < pick.length; i++) {
+          // also taps near the upper and the lower rim of the circle, where that rim can be tapped (it is not under a bar or outside the window)
+          const c = pick[i], off = [0, -0.7, 0.7][i % 3] * c.r, x = c.x;
+          const y = off && await page.evaluate(([x, y, n]) => { const hit = document.elementFromPoint(x, y), k = hit && hit.closest('.chk'); return !!k && k.closest('.task').querySelector('.t-content').textContent === n; }, [x, c.y + off, c.name]) ? c.y + off : c.y;
+          if (y !== c.y) rims++;
+          await point(x, y); await page.waitForSelector('.cc', { timeout: 4000 }); await page.waitForTimeout(40);
+          const k = await look([x, y]); n++; if (k.up) ups++; if (k.scrolls) scrolled++; if (k.ring) rings++;
+          if (!k.hitFirst || k.margin < 5 || k.firstSeen < k.lineH / 2 + 5 || k.secondSeen < k.lineH - 1 || !k.wide || k.cards !== 1) bad.push(JSON.stringify({ at: [Math.round(x), Math.round(y)], task: c.name.slice(0, 24), ...k }));
+          await shutCard();
+        }
+      }
+      check(P + 'on every circle tried (' + n + ', ' + rims + ' near the rim, ' + ups + ' upward, ' + scrolled + ' scrolling inside) the first line is under the pointer and the next line is in sight', n >= 8 && rims >= 4 && bad.length === 0, bad.slice(0, 4).join('\n     '));
+      if (touch) check(P + 'a tap does not draw the keyboard mark on the card', rings === 0, String(rings));
+      if (hgt <= 430) check(P + 'a window this low really is the hard case: the card has to scroll inside somewhere', scrolled > 0, String(scrolled));
+      // really tap twice on the same spot: in the middle of the window (the band that used to save "Not needed"), and at its upper and lower end
+      await scrollTo(0.35); await page.waitForTimeout(100);
+      let cs = (await circles()).filter(c => !c.rec);
+      const mid = cs.slice().sort((a, b) => Math.abs(a.y - hgt / 2) - Math.abs(b.y - hgt / 2))[0], spots = [['the middle', mid], ['the top', cs[0]], ['the bottom', cs[cs.length - 1]]];
+      for (const [where, c0] of spots) {
+        await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+        const c = (await circles()).find(q => q.name === c0.name); if (!c) { check(P + 'two taps at ' + where, false, 'circle of "' + c0.name + '" not tappable'); continue; }
+        await point(c.x, c.y); await page.waitForSelector('.cc'); await page.waitForTimeout(60); const k = await look([c.x, c.y]);
+        await point(c.x, c.y); await page.waitForTimeout(450);
+        const t = await T(c.name);
+        check(P + 'two taps on the same spot at ' + where + ' of the window mean "Done"', !!t && t.checked && t.as === 'done' && t.why == null && k.first === 'Done', JSON.stringify(t) + ' ' + JSON.stringify(k));
+        const u = page.locator('.toast button', { hasText: 'Undo' }).last(); if (await u.count()) { if (touch) await u.tap(); else await u.click(); } await page.waitForTimeout(200);
+      }
+      if (hgt === 375 && touch) { await scrollTo(0.35); await page.waitForTimeout(100); cs = await circles(); const m = cs.slice().sort((a, b) => Math.abs(a.y - hgt / 2) - Math.abs(b.y - hgt / 2))[0]; await point(m.x, m.y); await page.waitForSelector('.cc'); await page.waitForTimeout(80); await shot(page, 'nn-p-14-sideways'); await shutCard(); }
+      if (touch && (hgt === 915 || hgt === 640)) {
+        // the message about the task closed just before must not lie on the next card, and its "Undo" must not take a tap meant for the card
+        await scrollTo(0); await page.waitForTimeout(100); await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+        const lowest = async skip => { const l = (await circles()).filter(c => !c.rec && !skip.includes(c.name)); return l[l.length - 1]; };
+        cs = (await circles()).filter(c => !c.rec); const a = cs[1];
+        await point(a.x, a.y); await page.waitForSelector('.cc'); await point(a.x, a.y); await page.waitForTimeout(450);
+        const ta = await T(a.name), shown = await page.locator('.toast').count();
+        const [ux, uy] = await page.evaluate(() => { const u = document.querySelector('.toast button').getBoundingClientRect(); return [u.left + u.width / 2, u.top + u.height / 2]; });
+        // the lowest circle that can be tapped: its card opens upward, over the place of the message
+        const b = await lowest([a.name]);
+        await point(b.x, b.y); await page.waitForSelector('.cc'); await page.waitForTimeout(80);
+        const cov = await page.evaluate(() => { const pr = document.querySelector('.pop').getBoundingClientRect(), tr = document.querySelector('.toast').getBoundingClientRect();
+          return { meets: !(tr.bottom < pr.top || tr.top > pr.bottom || tr.right < pr.left || tr.left > pr.right), hidden: [...document.querySelectorAll('.cc button')].filter(q => { const r = q.getBoundingClientRect(); return ![[0.5, 0.5], [0.2, 0.3], [0.8, 0.7]].every(([fx, fy]) => { const hit = document.elementFromPoint(r.left + r.width * fx, r.top + r.height * fy); return hit && q.contains(hit); }); }).map(q => q.textContent) }; });
+        check(P + 'with the message of the task closed before still on the screen, every line and reason of the next card can be tapped', !!ta && ta.checked && shown === 1 && cov.hidden.length === 0, JSON.stringify(cov) + ' ' + JSON.stringify(ta));
+        console.log('     (the card ' + (cov.meets ? 'lies over' : 'does not touch') + ' the message at this size)');
+        if (hgt === 915) await shot(page, 'nn-p-15-message');
+        await page.locator('.cc > .mi', { hasText: 'Not needed' }).tap(); await page.waitForTimeout(450);
+        const tb = await T(b.name), ta3 = await T(a.name);
+        check(P + 'and "Not needed" on that card closes its task, while the one before stays done', !!tb && tb.checked && tb.as === 'notneeded' && !!ta3 && ta3.checked && ta3.as === 'done', JSON.stringify(tb) + ' ' + JSON.stringify(ta3));
+        // a tap where "Undo" of the first message is drawn, while another card is open, undoes nothing: the card, or the area around it, takes the tap
+        const c3 = await lowest([a.name, b.name]);
+        await point(c3.x, c3.y); await page.waitForSelector('.cc'); await page.waitForTimeout(80);
+        const at = await page.evaluate(([x, y]) => { const h = document.elementFromPoint(x, y); return !h ? 'nothing' : h.closest('.toast') ? 'the message' : h.closest('.pop') ? 'the card' : 'the area around the card'; }, [ux, uy]);
+        await point(ux, uy); await page.waitForTimeout(450);
+        const ta4 = await T(a.name), tb4 = await T(b.name);
+        check(P + 'a tap where "Undo" of a message is drawn, while a card is open, undoes nothing: ' + at + ' takes it', at !== 'the message' && at !== 'nothing' && !!ta4 && ta4.checked && ta4.as === 'done' && !!tb4 && tb4.checked && tb4.as === 'notneeded', at + ' ' + JSON.stringify(ta4) + ' ' + JSON.stringify(tb4));
+        for (let i = 0; i < 3; i++) { await page.keyboard.press('Escape'); await page.waitForTimeout(120); }
+      }
+      if (!touch && hgt === 800) {
+        // a circle at the very bottom edge of the window: the card may move a little, never so far that "Done" leaves the pointer
+        await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+        const name = 'Back up the laptop', k0 = page.locator('.task', { hasText: name }).first().locator('.chk');
+        await k0.evaluate(e => { let s = e.closest('.task'); while (s && s !== document.body) { const c = getComputedStyle(s); if (/(auto|scroll)/.test(c.overflowY) && s.scrollHeight > s.clientHeight + 4) break; s = s.parentElement; } if (!s || s === document.body) s = document.scrollingElement; const r = e.getBoundingClientRect(); s.scrollTop += (r.top + r.height / 2) - (innerHeight - 5); });
+        await page.waitForTimeout(120);
+        const b = await k0.boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+        await point(x, y); await page.waitForSelector('.cc'); await page.waitForTimeout(80); const k = await look([x, y]);
+        check(P + 'a circle 5px above the bottom edge: the card opens upward with "Done" under the pointer and more than half in sight', Math.abs(y - (hgt - 5)) <= 1.5 && k.up && k.hitFirst && k.margin >= 5 && k.firstSeen >= k.lineH / 2 + 5 && k.secondSeen >= k.lineH - 1, 'y=' + y + ' ' + JSON.stringify(k));
+        await point(x, y); await page.waitForTimeout(450); const t = await T(name);
+        check(P + 'and the second click there means "Done"', !!t && t.checked && t.as === 'done', JSON.stringify(t));
+      }
+      check(P + 'no page errors (placing the card)', errs.length === 0, errs.slice(0, 6).join('\n     '));
+      await ctx.close();
+    }
   }
   if (only === 'all' || only === 'closephone') {
     // ---- The same on a phone, down to a very small one: reachable by touch, and nothing cut off.

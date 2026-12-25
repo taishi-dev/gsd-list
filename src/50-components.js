@@ -9,13 +9,28 @@ function PopView({ p, close }) {
     const el = ref.current; if (!el || sheet) return;
     const W = window.innerWidth, H = window.innerHeight, w = el.offsetWidth, hh = el.offsetHeight, r = p.rect;
     let left = p.opts.align === 'right' ? r.right - w : r.left; left = Math.max(p.opts.over ? 4 : 8, Math.min(left, W - w - (p.opts.over ? 4 : 8)));
-    let top = r.bottom + 4, up = false;
-    if (p.opts.over) {                               // it lies on its anchor: the first line is where the tap was, also when it has to open upward
-      up = r.top + hh > H - 8 && r.bottom - hh >= 8; top = up ? r.bottom - hh : Math.max(8, Math.min(r.top, H - hh - 8));
+    let top = r.bottom + 4, up = false, max = null;
+    if (p.opts.over) {
+      // It lies on the point that was tapped (r.top): its first line is put under the finger, so a second tap on the same
+      // spot always means that line. It opens downward when the whole of it fits, upward when only that fits. On a low
+      // window neither fits: it then takes the side with more room and scrolls inside, still starting at the tapped point.
+      // The sizes are measured here, so the styles can change without this losing its aim.
+      const box = el.firstElementChild, f = el.querySelector('button'), er = el.getBoundingClientRect(), fr = f ? f.getBoundingClientRect() : { top: er.top, height: 0 };
+      const half = fr.height / 2, slack = Math.max(0, half - 6), lo = 8, hi = H - 8, y = r.top;
+      const a = y - (fr.top - er.top) - half;                                              // its top edge when it opens downward
+      const b = y + half + (box ? parseFloat(getComputedStyle(box).paddingBottom) || 0 : 0);   // its bottom edge when it opens upward (the styles turn it over)
+      // At the very edge of the screen it may move a little, never so far that the line leaves the finger.
+      const dTop = Math.max(a, Math.min(lo, a + slack)), uBot = Math.min(b, Math.max(hi, b - slack)), roomD = hi - dTop, roomU = uBot - lo;
+      up = hh > roomD && (hh <= roomU || roomU > roomD);
+      const room = Math.max(0, up ? roomU : roomD);
+      if (hh > room) max = room;
+      top = up ? uBot - Math.min(hh, room) : dTop;
     } else if (top + hh > H - 8) { const above = r.top - hh - 4; top = above >= 8 ? above : Math.max(8, H - hh - 8); }
-    setPos({ left, top, up });
+    setPos({ left, top, up, max });
   }, []);
-  const style = sheet ? null : { left: (pos ? pos.left : -9999) + 'px', top: (pos ? pos.top : -9999) + 'px', width: p.opts.width ? p.opts.width + 'px' : null };
+  // an upward card that has to scroll starts at its lower end, where its first line is
+  useLayoutEffect(() => { const el = ref.current; if (el && pos && pos.up && pos.max != null) el.scrollTop = el.scrollHeight; }, [pos]);
+  const style = sheet ? null : { left: (pos ? pos.left : -9999) + 'px', top: (pos ? pos.top : -9999) + 'px', width: p.opts.width ? p.opts.width + 'px' : null, maxHeight: pos && pos.max != null ? pos.max + 'px' : null };
   return html`<div class=${cx('popwrap', sheet && 'sheetwrap')} onMouseDown=${e => { if (e.target === e.currentTarget) close(); }} onClick=${stop}>
     <div ref=${ref} class=${cx('pop', sheet && 'sheet', pos && pos.up && 'up')} style=${style} role="dialog">${p.render(close, p.rect)}</div></div>`;
 }
@@ -39,54 +54,99 @@ function Chk({ t, onClick }) {
 const WhyLine = ({ t }) => (closedWhy(t) ? html`<div class="t-desc t-why">${(closedAs(t) === 'notneeded' ? 'Why: ' : 'Result: ') + closedWhy(t)}</div>` : null);
 /** The close step. A tap on a task's circle saves nothing: it opens this small card on the circle, with both answers at the
     same time. "Done" lies under the finger (a second tap on the same spot means done), "Not needed" is the next line, and
-    one tap on a ready reason closes the task as not needed with that reason. A closed task gets "Reopen" first. */
-function CloseChoice({ t, close, run }) {
-  const was = useRef(!!(t && t.checked)), ref = useRef(null), gone = !t || !!t.checked !== was.current;
+    one tap on a ready reason closes the task as not needed with that reason. A closed task gets "Reopen" first.
+    While it is open the keyboard belongs to it: D, N and R choose, the arrows and Tab walk its lines as they are seen on
+    the screen, and a key that is held down never chooses anything. `back` gets the keyboard when the card closes. */
+function CloseChoice({ t, close, run, back }) {
+  const was = useRef(!!(t && t.checked)), ref = useRef(null), keys = useRef(null), box = useRef(false), gone = !t || !!t.checked !== was.current;
   useEffect(() => { if (gone) close(); }, [gone]);
-  useEffect(() => { const b = ref.current && ref.current.querySelector('button'); if (b && !isPhone()) b.focus({ preventScroll: true }); }, []);
+  useLayoutEffect(() => {
+    const b = ref.current && ref.current.querySelector('button'); if (b) b.focus({ preventScroll: true });
+    const h = e => { if (keys.current) keys.current(e); };
+    document.addEventListener('keydown', h, true);
+    return () => {
+      document.removeEventListener('keydown', h, true);
+      // the keyboard goes back to where it was, unless the Not needed box opens next (it takes the keyboard itself)
+      if (back && !box.current) setTimeout(() => { const a = document.activeElement; if ((!a || a === document.body) && back.isConnected) back.focus({ preventScroll: true }); }, 0);
+    };
+  }, []);
   if (gone) return null;
-  const id = t.id, as = closedAs(t), rec = !t.checked && !!(t.due && t.due.recurring && t.due.string), fade = run || (fn => fn());
-  const kids = !t.checked && !rec ? descendants(id).filter(k => !k.checked).length : 0;
+  const id = t.id, as = closedAs(t), rec = !t.checked && !!nextDate(t), last = !t.checked && !rec && !!(t.due && t.due.recurring && t.due.string), fade = run || (fn => fn());
+  const kids = !t.checked && !rec ? descendants(id).filter(k => !k.checked).length : 0, along = closedWith(t).length;
+  // Asked again at the moment of saving: the task may have been closed on another device while the card was open or the row was fading.
+  const open = () => { const c = S.tasks.get(id); return !!c && !c.checked; };
+  const shut = (o, why) => () => fade(() => { if (open()) A.closeTask(id, o, why); });
+  const ask = () => UI.notNeeded(id);
+  // [key, icon, label, what it does, true when it opens the Not needed box]
   const rows = t.checked ? [
     ['r', 'undo', 'Reopen', () => A.reopenTask(id, true)],
-    as === 'done' ? ['n', 'notneeded', 'Change to not needed…', () => UI.notNeeded(id)] : ['d', 'done', 'Change to done', () => A.closeTask(id, 'done')],
+    as === 'done' ? ['n', 'notneeded', 'Change to not needed…', ask, true] : ['d', 'done', 'Change to done', () => { const c = S.tasks.get(id); if (c && c.checked) A.closeTask(id, 'done'); }],
   ] : rec ? [
-    ['d', 'done', 'Done this time', () => { if (!A.nextRound(id, 'done')) A.closeTask(id, 'done'); }],
-    ['n', 'notneeded', 'Skip this time', () => { if (!A.nextRound(id, 'skip')) A.closeTask(id, 'notneeded'); }],
+    ['d', 'done', 'Done this time', () => { if (open() && !A.nextRound(id, 'done')) A.closeTask(id, 'done'); }],
+    ['n', 'notneeded', 'Skip this time', () => { if (open() && !A.nextRound(id, 'skip')) ask(); }],      // stopping for good is never one tap
   ] : [
-    ['d', 'done', 'Done', () => fade(() => A.closeTask(id, 'done'))],
-    ['n', 'notneeded', 'Not needed', () => fade(() => A.closeTask(id, 'notneeded'))],
+    ['d', 'done', 'Done', shut('done')],
+    ['n', 'notneeded', 'Not needed', shut('notneeded')],
   ];
   const more = t.checked ? (as === 'notneeded' ? 'Change the reason…' : null) : rec ? 'Say why, or stop for good…' : null;
-  const pick = fn => e => { if (e) e.stopPropagation(); close(); fn(); };
-  const onKey = e => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const k = String(e.key || '').toLowerCase(), r = rows.find(x => x[0] === k);
-    if (r) { e.preventDefault(); e.stopPropagation(); pick(r[3])(); return; }
-    if (k !== 'arrowdown' && k !== 'arrowup') return;
-    const bs = [...ref.current.querySelectorAll('button')], i = bs.indexOf(document.activeElement); e.preventDefault();
-    if (bs.length) bs[(i + (k === 'arrowdown' ? 1 : -1) + bs.length) % bs.length].focus();
+  const note = kids ? 'Also closes its ' + kids + (kids === 1 ? ' open sub-task.' : ' open sub-tasks.')
+    : along ? 'Also reopens the ' + along + (along === 1 ? ' sub-task' : ' sub-tasks') + ' closed with it.'
+    : last ? 'Its last time: it does not repeat after this.' : '';
+  const pick = (fn, opens) => e => { if (e) e.stopPropagation(); box.current = !!opens; close(); fn(); };
+  keys.current = e => {
+    const el = ref.current; if (!el || e.isComposing || e.keyCode === 229) return;
+    const k = String(e.key || '').toLowerCase();
+    if (k === 'escape' || e.metaKey || e.ctrlKey || e.altKey) return;                       // Esc closes the card (the app does that); other shortcuts are not the card's
+    const eat = () => { e.preventDefault(); e.stopPropagation(); };
+    // the lines in the order they are seen on the screen: a card that opened upward is turned over
+    const bs = [...el.querySelectorAll('button')].map(b => [b, b.getBoundingClientRect()]).sort((p, q) => (Math.round(p[1].top) - Math.round(q[1].top)) || (p[1].left - q[1].left)).map(p => p[0]);
+    const i = bs.indexOf(document.activeElement), first = Math.max(0, bs.indexOf(el.querySelector('button'))), to = j => { eat(); if (bs[j]) bs[j].focus({ preventScroll: true }); };
+    if (k === 'tab') return to(i < 0 ? first : (i + (e.shiftKey ? -1 : 1) + bs.length) % bs.length);   // Tab stays in the card
+    if (k === 'arrowdown' || k === 'arrowup') return to(i < 0 ? first : Math.max(0, Math.min(bs.length - 1, i + (k === 'arrowdown' ? 1 : -1))));   // no jump from one end to the other
+    if (k === 'arrowright' || k === 'arrowleft') {                                         // sideways only among the reasons
+      const j = i + (k === 'arrowright' ? 1 : -1); eat();
+      if (i >= 0 && bs[i].classList.contains('chip') && bs[j] && bs[j].classList.contains('chip')) bs[j].focus({ preventScroll: true });
+      return;
+    }
+    if (k === 'enter' || k === ' ') {
+      // A key that is held down repeats: the Enter that opened the card must not also press "Done". Outside the card Enter only brings the keyboard into it.
+      if (e.repeat) eat(); else if (i < 0) to(first);
+      return;
+    }
+    const r = rows.find(x => x[0] === k), at = e.target, typing = at && (at.tagName === 'INPUT' || at.tagName === 'TEXTAREA' || at.tagName === 'SELECT' || at.isContentEditable);
+    if (r && !typing) { eat(); if (!e.repeat) pick(r[3], r[4])(); }
   };
-  return html`<div class="cc" ref=${ref} role="menu" aria-label=${t.checked ? 'Reopen or change' : 'Done or not needed'} onKeyDown=${onKey}>
+  return html`<div class="cc" ref=${ref} role="menu" aria-label=${t.checked ? 'Reopen or change' : 'Done or not needed'} onMouseDown=${e => { if (!e.target.closest('button')) e.preventDefault(); }}>
     <div class="cc-t">${plainText(titleOf(t)) || 'This task'}</div>
-    ${rows.map(([k, icon, label, fn]) => html`<button key=${k} class="mi" role="menuitem" onClick=${pick(fn)}><span class="ic"><${Ic} n=${icon} s=${18}/></span><span class="tx">${label}</span><span class="rt only-d"><span class="kbd">${k.toUpperCase()}</span></span></button>`)}
-    ${more ? html`<button class="mi cc-more" role="menuitem" onClick=${pick(() => UI.notNeeded(id))}><span class="ic"></span><span class="tx">${more}</span></button>` : null}
+    ${note ? html`<div class="cc-note">${note}</div>` : null}
+    ${rows.map(([k, icon, label, fn, opens]) => html`<button key=${k} class="mi" role="menuitem" onClick=${pick(fn, opens)}><span class="ic"><${Ic} n=${icon} s=${18}/></span><span class="tx">${label}</span><span class="rt only-d"><span class="kbd">${k.toUpperCase()}</span></span></button>`)}
+    ${more ? html`<button class="mi cc-more" role="menuitem" onClick=${pick(ask, true)}><span class="ic"></span><span class="tx">${more}</span></button>` : null}
     ${t.checked || rec ? null : html`<div class="cc-why">
       <div class="cc-lb">Not needed because</div>
-      <div class="chips">${CLOSE_REASONS.map(r => html`<button key=${r} class="chip" onClick=${pick(() => fade(() => A.closeTask(id, 'notneeded', r)))}>${r}</button>`)}<button class="chip" onClick=${pick(() => UI.notNeeded(id))}>Other…</button></div>
-      ${kids ? html`<div class="cc-note">${'Also closes its ' + kids + (kids === 1 ? ' open sub-task.' : ' open sub-tasks.')}</div>` : null}</div>`}
+      <div class="chips">${CLOSE_REASONS.map(r => html`<button key=${r} class="chip" onClick=${pick(shut('notneeded', r))}>${r}</button>`)}<button class="chip" onClick=${pick(ask, true)}>Other…</button></div></div>`}
   </div>`;
 }
-/** Opens the close step on a circle. `run` lets the row fade before the task leaves the list. */
+/** Opens the close step on a circle, at the point that was tapped. `run` lets the row fade before the task leaves the list. */
 function askClose(e, t, run) {
-  const r = e.currentTarget.getBoundingClientRect(), x = (r.left + r.right) / 2, h = isPhone() ? 44 : 36, name = 26;   // heights of a line of the card and of its name line (see .cc in the styles)
+  const el = e.currentTarget, r = el.getBoundingClientRect(), x = (r.left + r.right) / 2;
   const y = e.clientY > 0 ? Math.max(r.top - 12, Math.min(e.clientY, r.bottom + 12)) : (r.top + r.bottom) / 2;          // a key press gives no pointer position
-  UI.pop({ left: x - 22, right: x - 22, top: y - h / 2 - 4 - name, bottom: y + h / 2 + 4 }, close => html`<${CloseChoice} t=${S.tasks.get(t.id)} close=${close} run=${run}/>`, { noSheet: true, over: true });
+  const find = el.closest('.find'), back = find ? (isTouch() ? null : find.querySelector('input')) : el;               // in search the keyboard goes back to the search box
+  UI.pop({ left: x - 22, right: x - 22, top: y, bottom: y }, close => html`<${CloseChoice} t=${S.tasks.get(t.id)} close=${close} run=${run} back=${back}/>`, { noSheet: true, over: true });
+}
+/** For the keyboard: when a task leaves the list its circle goes with it. Returns a step that hands the keyboard to the next circle (or the one before). */
+function heir(el) {
+  if (!el || document.activeElement !== el) return null;
+  const all = [...document.querySelectorAll('.chk')], i = all.indexOf(el);
+  return () => {
+    if (el.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
+    const n = all.slice(i + 1).find(x => x.isConnected) || all.slice(0, i).reverse().find(x => x.isConnected);
+    if (n) n.focus();
+  };
 }
 function useComplete(t) {
-  const [going, setGoing] = useState(false);
-  const fade = fn => { setGoing(true); setTimeout(() => { fn(); setGoing(false); }, 240); };
-  return [going, e => { if (!going) askClose(e, t, fade); }];
+  const [going, setGoing] = useState(false), from = useRef(null);
+  const fade = fn => { setGoing(true); setTimeout(() => { const next = heir(from.current); fn(); setGoing(false); if (next) setTimeout(next, 0); }, 240); };
+  return [going, e => { if (going) return; from.current = e.clientY > 0 ? null : e.currentTarget; askClose(e, t, fade); }];
 }
 
 function Meta({ t, showProj, showQ, noDate }) {

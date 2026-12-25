@@ -329,6 +329,7 @@ const WD3 = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const cx = (...a) => a.filter(Boolean).join(' ');
 const stop = e => e.stopPropagation();
 const isPhone = () => window.matchMedia('(max-width:750px)').matches;
+const isTouch = () => window.matchMedia('(pointer:coarse)').matches;     // fingers, not a mouse: putting the cursor into a text field would raise the on-screen keyboard
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 const ls = {
@@ -933,6 +934,11 @@ const projName = id => { const p = projOf(id); return p ? p.name : 'Inbox'; };
 const sectionsOf = pid => [...S.sections.values()].filter(s => s.projectId === pid).sort(byOrder);
 const labelList = () => [...S.labels.values()].sort(byOrder);
 const dateOpts = () => ({ today: todayYmd(), dmy: false });
+/** The date a repeating task moves to after its present one. Null when it does not repeat, or when this is its last time. */
+const nextDate = t => { if (!(t && t.due && t.due.recurring && t.due.string)) return null; const sp = DateNL.spec(t.due.string, dateOpts()); return (sp && DateNL.next(sp, t.due.date, todayYmd())) || null; };
+/** The sub-tasks that were closed in the same step as a closed task: they carry its closing time. */
+const closedWith = t => (t && t.checked && t.completedAt ? descendants(t.id).filter(k => k.checked && k.completedAt === t.completedAt) : []);
+const OPENED = { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null };
 const isOverdue = (t, today) => !!(t.due && t.due.date && (t.due.date < today));
 const activeCount = pid => (ix().byProj.get(pid) || []).filter(t => !t.checked).length;
 
@@ -971,13 +977,16 @@ const A = {
   /** A repeating task moves to its next date instead of closing. how: 'done', or 'skip' when it is not needed this time.
       Returns false when the task does not repeat (or has no next date), so the caller closes it. */
   nextRound(id, how, why) {
-    const t = S.tasks.get(id); if (!t || t.checked || !(t.due && t.due.recurring && t.due.string)) return false;
-    const sp = DateNL.spec(t.due.string, dateOpts()), nx = sp ? DateNL.next(sp, t.due.date, todayYmd()) : null;
-    if (!nx) return false;
-    const prev = t.due, next = dueInfo({ date: nx }, S.settings).text;
+    const t = S.tasks.get(id), nx = t && !t.checked ? nextDate(t) : null; if (!nx) return false;
+    const prev = t.due, prevLast = t.lastCompletedAt || null, next = dueInfo({ date: nx }, S.settings).text;
     if (how === 'skip') A.updateTask(id, { due: { ...t.due, date: nx } }, 'Not needed this time' + (why ? ': ' + noDot(why) : '') + '. Next: ' + fmtDay(nx, S.settings, true));
     else A.updateTask(id, { due: { ...t.due, date: nx }, lastCompletedAt: nowIso() });
-    UI.toast((how === 'skip' ? 'Skipped this time. Next: ' : 'Completed. Next: ') + next, () => A.updateTask(id, { due: prev }));
+    // Undo gives the date back, and with it the time of the round completed before. Like every Undo here it first looks
+    // whether the task still stands where this step left it: a later step or another device must not be written over.
+    UI.toast((how === 'skip' ? 'Skipped this time. Next: ' : 'Completed. Next: ') + next, () => {
+      const c = S.tasks.get(id); if (!c || c.checked || !c.due || c.due.date !== nx) return;
+      A.updateTask(id, how === 'skip' ? { due: prev } : { due: prev, lastCompletedAt: prevLast }, 'Undone: back to ' + fmtDay(prev.date, S.settings, true));
+    }, null, id);
     return true;
   },
   /** A task leaves the list with an outcome: as = 'done' or 'notneeded', why = one optional line. Its open sub-tasks close
@@ -985,31 +994,35 @@ const A = {
   closeTask(id, as, why) {
     const t = S.tasks.get(id); if (!t) return;
     as = as === 'notneeded' ? 'notneeded' : 'done'; why = String(why || '').trim() || null;
+    const stands = k => { const c = S.tasks.get(k); return !!c && !!c.checked && closedAs(c) === as && (c.closedWhy || null) === why; };   // still as this step left it
     if (t.checked) {
       if (t.closedAs === as) {                      // same outcome: only the line changes
         const old = t.closedWhy || null; if (why === (closedWhy(t) || null)) return;
         A.updateTask(id, { closedWhy: why });
-        UI.toast(as === 'notneeded' ? 'Reason saved' : 'Saved', () => A.updateTask(id, { closedWhy: old }));
+        UI.toast(as === 'notneeded' ? 'Reason saved' : 'Saved', () => { if (stands(id)) A.updateTask(id, { closedWhy: old }); }, null, id);
         return;
       }
-      const same = [t, ...descendants(id).filter(k => k.checked && k.completedAt === t.completedAt)];
+      const same = [t, ...closedWith(t)];
       const before = same.map(k => ({ id: k.id, closedAs: closedAs(k), closedWhy: k.closedWhy || null, closedBy: k.closedBy || 'you' }));
       same.forEach(k => A.updateTask(k.id, { closedAs: as, closedWhy: why, closedBy: 'you' }));
-      UI.toast(as === 'notneeded' ? 'Changed to not needed' : 'Changed to done', () => before.forEach(b => A.updateTask(b.id, { closedAs: b.closedAs, closedWhy: b.closedWhy, closedBy: b.closedBy })));
+      UI.toast(as === 'notneeded' ? 'Changed to not needed' : 'Changed to done', () => before.forEach(b => { if (stands(b.id)) A.updateTask(b.id, { closedAs: b.closedAs, closedWhy: b.closedWhy, closedBy: b.closedBy }); }), null, id);
       return;
     }
     const all = [t, ...descendants(id).filter(k => !k.checked)], n = all.length;
     const f = { checked: true, completedAt: nowIso(), closedAs: as, closedWhy: why, closedBy: 'you' };
     all.forEach(k => A.updateTask(k.id, f));
     UI.toast(as === 'notneeded' ? (n > 1 ? n + ' tasks closed as not needed' : 'Closed as not needed') : n + (n > 1 ? ' tasks completed' : ' task completed'),
-      () => all.forEach(k => A.reopenTask(k.id)));
+      () => all.forEach(k => { const c = S.tasks.get(k.id); if (c && c.checked && c.completedAt === f.completedAt) A.updateTask(k.id, OPENED); }), null, id);
   },
-  /** say: show "Reopened" with an Undo that gives the outcome, the reason and the closing time back. */
+  /** Reopens a closed task, and with it the sub-tasks that were closed in the same step.
+      say: show a message with an Undo that gives each of them its outcome, its reason and its closing time back. */
   reopenTask(id, say) {
     const t = S.tasks.get(id); if (!t || !t.checked) return;
-    const was = { checked: true, completedAt: t.completedAt || null, closedAs: closedAs(t), closedWhy: t.closedWhy || null, closedBy: t.closedBy || null };
-    A.updateTask(id, { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null });
-    if (say) UI.toast('Reopened', () => A.updateTask(id, was));
+    const all = [t, ...closedWith(t)];
+    const was = all.map(k => [k.id, { checked: true, completedAt: k.completedAt || null, closedAs: closedAs(k), closedWhy: k.closedWhy || null, closedBy: k.closedBy || null }]);
+    all.forEach(k => A.updateTask(k.id, OPENED));
+    if (say) UI.toast(all.length > 1 ? all.length + ' tasks reopened' : 'Reopened',
+      () => was.forEach(([k, f]) => { const c = S.tasks.get(k); if (c && !c.checked) A.updateTask(k, f, 'Reopening undone'); }), null, id);
   },
   /** Move a task (and its subtasks) to a project, section or parent, optionally before another task. */
   moveTask(id, to) {
@@ -1535,13 +1548,28 @@ function PopView({ p, close }) {
     const el = ref.current; if (!el || sheet) return;
     const W = window.innerWidth, H = window.innerHeight, w = el.offsetWidth, hh = el.offsetHeight, r = p.rect;
     let left = p.opts.align === 'right' ? r.right - w : r.left; left = Math.max(p.opts.over ? 4 : 8, Math.min(left, W - w - (p.opts.over ? 4 : 8)));
-    let top = r.bottom + 4, up = false;
-    if (p.opts.over) {                               // it lies on its anchor: the first line is where the tap was, also when it has to open upward
-      up = r.top + hh > H - 8 && r.bottom - hh >= 8; top = up ? r.bottom - hh : Math.max(8, Math.min(r.top, H - hh - 8));
+    let top = r.bottom + 4, up = false, max = null;
+    if (p.opts.over) {
+      // It lies on the point that was tapped (r.top): its first line is put under the finger, so a second tap on the same
+      // spot always means that line. It opens downward when the whole of it fits, upward when only that fits. On a low
+      // window neither fits: it then takes the side with more room and scrolls inside, still starting at the tapped point.
+      // The sizes are measured here, so the styles can change without this losing its aim.
+      const box = el.firstElementChild, f = el.querySelector('button'), er = el.getBoundingClientRect(), fr = f ? f.getBoundingClientRect() : { top: er.top, height: 0 };
+      const half = fr.height / 2, slack = Math.max(0, half - 6), lo = 8, hi = H - 8, y = r.top;
+      const a = y - (fr.top - er.top) - half;                                              // its top edge when it opens downward
+      const b = y + half + (box ? parseFloat(getComputedStyle(box).paddingBottom) || 0 : 0);   // its bottom edge when it opens upward (the styles turn it over)
+      // At the very edge of the screen it may move a little, never so far that the line leaves the finger.
+      const dTop = Math.max(a, Math.min(lo, a + slack)), uBot = Math.min(b, Math.max(hi, b - slack)), roomD = hi - dTop, roomU = uBot - lo;
+      up = hh > roomD && (hh <= roomU || roomU > roomD);
+      const room = Math.max(0, up ? roomU : roomD);
+      if (hh > room) max = room;
+      top = up ? uBot - Math.min(hh, room) : dTop;
     } else if (top + hh > H - 8) { const above = r.top - hh - 4; top = above >= 8 ? above : Math.max(8, H - hh - 8); }
-    setPos({ left, top, up });
+    setPos({ left, top, up, max });
   }, []);
-  const style = sheet ? null : { left: (pos ? pos.left : -9999) + 'px', top: (pos ? pos.top : -9999) + 'px', width: p.opts.width ? p.opts.width + 'px' : null };
+  // an upward card that has to scroll starts at its lower end, where its first line is
+  useLayoutEffect(() => { const el = ref.current; if (el && pos && pos.up && pos.max != null) el.scrollTop = el.scrollHeight; }, [pos]);
+  const style = sheet ? null : { left: (pos ? pos.left : -9999) + 'px', top: (pos ? pos.top : -9999) + 'px', width: p.opts.width ? p.opts.width + 'px' : null, maxHeight: pos && pos.max != null ? pos.max + 'px' : null };
   return html`<div class=${cx('popwrap', sheet && 'sheetwrap')} onMouseDown=${e => { if (e.target === e.currentTarget) close(); }} onClick=${stop}>
     <div ref=${ref} class=${cx('pop', sheet && 'sheet', pos && pos.up && 'up')} style=${style} role="dialog">${p.render(close, p.rect)}</div></div>`;
 }
@@ -1565,54 +1593,99 @@ function Chk({ t, onClick }) {
 const WhyLine = ({ t }) => (closedWhy(t) ? html`<div class="t-desc t-why">${(closedAs(t) === 'notneeded' ? 'Why: ' : 'Result: ') + closedWhy(t)}</div>` : null);
 /** The close step. A tap on a task's circle saves nothing: it opens this small card on the circle, with both answers at the
     same time. "Done" lies under the finger (a second tap on the same spot means done), "Not needed" is the next line, and
-    one tap on a ready reason closes the task as not needed with that reason. A closed task gets "Reopen" first. */
-function CloseChoice({ t, close, run }) {
-  const was = useRef(!!(t && t.checked)), ref = useRef(null), gone = !t || !!t.checked !== was.current;
+    one tap on a ready reason closes the task as not needed with that reason. A closed task gets "Reopen" first.
+    While it is open the keyboard belongs to it: D, N and R choose, the arrows and Tab walk its lines as they are seen on
+    the screen, and a key that is held down never chooses anything. `back` gets the keyboard when the card closes. */
+function CloseChoice({ t, close, run, back }) {
+  const was = useRef(!!(t && t.checked)), ref = useRef(null), keys = useRef(null), box = useRef(false), gone = !t || !!t.checked !== was.current;
   useEffect(() => { if (gone) close(); }, [gone]);
-  useEffect(() => { const b = ref.current && ref.current.querySelector('button'); if (b && !isPhone()) b.focus({ preventScroll: true }); }, []);
+  useLayoutEffect(() => {
+    const b = ref.current && ref.current.querySelector('button'); if (b) b.focus({ preventScroll: true });
+    const h = e => { if (keys.current) keys.current(e); };
+    document.addEventListener('keydown', h, true);
+    return () => {
+      document.removeEventListener('keydown', h, true);
+      // the keyboard goes back to where it was, unless the Not needed box opens next (it takes the keyboard itself)
+      if (back && !box.current) setTimeout(() => { const a = document.activeElement; if ((!a || a === document.body) && back.isConnected) back.focus({ preventScroll: true }); }, 0);
+    };
+  }, []);
   if (gone) return null;
-  const id = t.id, as = closedAs(t), rec = !t.checked && !!(t.due && t.due.recurring && t.due.string), fade = run || (fn => fn());
-  const kids = !t.checked && !rec ? descendants(id).filter(k => !k.checked).length : 0;
+  const id = t.id, as = closedAs(t), rec = !t.checked && !!nextDate(t), last = !t.checked && !rec && !!(t.due && t.due.recurring && t.due.string), fade = run || (fn => fn());
+  const kids = !t.checked && !rec ? descendants(id).filter(k => !k.checked).length : 0, along = closedWith(t).length;
+  // Asked again at the moment of saving: the task may have been closed on another device while the card was open or the row was fading.
+  const open = () => { const c = S.tasks.get(id); return !!c && !c.checked; };
+  const shut = (o, why) => () => fade(() => { if (open()) A.closeTask(id, o, why); });
+  const ask = () => UI.notNeeded(id);
+  // [key, icon, label, what it does, true when it opens the Not needed box]
   const rows = t.checked ? [
     ['r', 'undo', 'Reopen', () => A.reopenTask(id, true)],
-    as === 'done' ? ['n', 'notneeded', 'Change to not needed…', () => UI.notNeeded(id)] : ['d', 'done', 'Change to done', () => A.closeTask(id, 'done')],
+    as === 'done' ? ['n', 'notneeded', 'Change to not needed…', ask, true] : ['d', 'done', 'Change to done', () => { const c = S.tasks.get(id); if (c && c.checked) A.closeTask(id, 'done'); }],
   ] : rec ? [
-    ['d', 'done', 'Done this time', () => { if (!A.nextRound(id, 'done')) A.closeTask(id, 'done'); }],
-    ['n', 'notneeded', 'Skip this time', () => { if (!A.nextRound(id, 'skip')) A.closeTask(id, 'notneeded'); }],
+    ['d', 'done', 'Done this time', () => { if (open() && !A.nextRound(id, 'done')) A.closeTask(id, 'done'); }],
+    ['n', 'notneeded', 'Skip this time', () => { if (open() && !A.nextRound(id, 'skip')) ask(); }],      // stopping for good is never one tap
   ] : [
-    ['d', 'done', 'Done', () => fade(() => A.closeTask(id, 'done'))],
-    ['n', 'notneeded', 'Not needed', () => fade(() => A.closeTask(id, 'notneeded'))],
+    ['d', 'done', 'Done', shut('done')],
+    ['n', 'notneeded', 'Not needed', shut('notneeded')],
   ];
   const more = t.checked ? (as === 'notneeded' ? 'Change the reason…' : null) : rec ? 'Say why, or stop for good…' : null;
-  const pick = fn => e => { if (e) e.stopPropagation(); close(); fn(); };
-  const onKey = e => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const k = String(e.key || '').toLowerCase(), r = rows.find(x => x[0] === k);
-    if (r) { e.preventDefault(); e.stopPropagation(); pick(r[3])(); return; }
-    if (k !== 'arrowdown' && k !== 'arrowup') return;
-    const bs = [...ref.current.querySelectorAll('button')], i = bs.indexOf(document.activeElement); e.preventDefault();
-    if (bs.length) bs[(i + (k === 'arrowdown' ? 1 : -1) + bs.length) % bs.length].focus();
+  const note = kids ? 'Also closes its ' + kids + (kids === 1 ? ' open sub-task.' : ' open sub-tasks.')
+    : along ? 'Also reopens the ' + along + (along === 1 ? ' sub-task' : ' sub-tasks') + ' closed with it.'
+    : last ? 'Its last time: it does not repeat after this.' : '';
+  const pick = (fn, opens) => e => { if (e) e.stopPropagation(); box.current = !!opens; close(); fn(); };
+  keys.current = e => {
+    const el = ref.current; if (!el || e.isComposing || e.keyCode === 229) return;
+    const k = String(e.key || '').toLowerCase();
+    if (k === 'escape' || e.metaKey || e.ctrlKey || e.altKey) return;                       // Esc closes the card (the app does that); other shortcuts are not the card's
+    const eat = () => { e.preventDefault(); e.stopPropagation(); };
+    // the lines in the order they are seen on the screen: a card that opened upward is turned over
+    const bs = [...el.querySelectorAll('button')].map(b => [b, b.getBoundingClientRect()]).sort((p, q) => (Math.round(p[1].top) - Math.round(q[1].top)) || (p[1].left - q[1].left)).map(p => p[0]);
+    const i = bs.indexOf(document.activeElement), first = Math.max(0, bs.indexOf(el.querySelector('button'))), to = j => { eat(); if (bs[j]) bs[j].focus({ preventScroll: true }); };
+    if (k === 'tab') return to(i < 0 ? first : (i + (e.shiftKey ? -1 : 1) + bs.length) % bs.length);   // Tab stays in the card
+    if (k === 'arrowdown' || k === 'arrowup') return to(i < 0 ? first : Math.max(0, Math.min(bs.length - 1, i + (k === 'arrowdown' ? 1 : -1))));   // no jump from one end to the other
+    if (k === 'arrowright' || k === 'arrowleft') {                                         // sideways only among the reasons
+      const j = i + (k === 'arrowright' ? 1 : -1); eat();
+      if (i >= 0 && bs[i].classList.contains('chip') && bs[j] && bs[j].classList.contains('chip')) bs[j].focus({ preventScroll: true });
+      return;
+    }
+    if (k === 'enter' || k === ' ') {
+      // A key that is held down repeats: the Enter that opened the card must not also press "Done". Outside the card Enter only brings the keyboard into it.
+      if (e.repeat) eat(); else if (i < 0) to(first);
+      return;
+    }
+    const r = rows.find(x => x[0] === k), at = e.target, typing = at && (at.tagName === 'INPUT' || at.tagName === 'TEXTAREA' || at.tagName === 'SELECT' || at.isContentEditable);
+    if (r && !typing) { eat(); if (!e.repeat) pick(r[3], r[4])(); }
   };
-  return html`<div class="cc" ref=${ref} role="menu" aria-label=${t.checked ? 'Reopen or change' : 'Done or not needed'} onKeyDown=${onKey}>
+  return html`<div class="cc" ref=${ref} role="menu" aria-label=${t.checked ? 'Reopen or change' : 'Done or not needed'} onMouseDown=${e => { if (!e.target.closest('button')) e.preventDefault(); }}>
     <div class="cc-t">${plainText(titleOf(t)) || 'This task'}</div>
-    ${rows.map(([k, icon, label, fn]) => html`<button key=${k} class="mi" role="menuitem" onClick=${pick(fn)}><span class="ic"><${Ic} n=${icon} s=${18}/></span><span class="tx">${label}</span><span class="rt only-d"><span class="kbd">${k.toUpperCase()}</span></span></button>`)}
-    ${more ? html`<button class="mi cc-more" role="menuitem" onClick=${pick(() => UI.notNeeded(id))}><span class="ic"></span><span class="tx">${more}</span></button>` : null}
+    ${note ? html`<div class="cc-note">${note}</div>` : null}
+    ${rows.map(([k, icon, label, fn, opens]) => html`<button key=${k} class="mi" role="menuitem" onClick=${pick(fn, opens)}><span class="ic"><${Ic} n=${icon} s=${18}/></span><span class="tx">${label}</span><span class="rt only-d"><span class="kbd">${k.toUpperCase()}</span></span></button>`)}
+    ${more ? html`<button class="mi cc-more" role="menuitem" onClick=${pick(ask, true)}><span class="ic"></span><span class="tx">${more}</span></button>` : null}
     ${t.checked || rec ? null : html`<div class="cc-why">
       <div class="cc-lb">Not needed because</div>
-      <div class="chips">${CLOSE_REASONS.map(r => html`<button key=${r} class="chip" onClick=${pick(() => fade(() => A.closeTask(id, 'notneeded', r)))}>${r}</button>`)}<button class="chip" onClick=${pick(() => UI.notNeeded(id))}>Other…</button></div>
-      ${kids ? html`<div class="cc-note">${'Also closes its ' + kids + (kids === 1 ? ' open sub-task.' : ' open sub-tasks.')}</div>` : null}</div>`}
+      <div class="chips">${CLOSE_REASONS.map(r => html`<button key=${r} class="chip" onClick=${pick(shut('notneeded', r))}>${r}</button>`)}<button class="chip" onClick=${pick(ask, true)}>Other…</button></div></div>`}
   </div>`;
 }
-/** Opens the close step on a circle. `run` lets the row fade before the task leaves the list. */
+/** Opens the close step on a circle, at the point that was tapped. `run` lets the row fade before the task leaves the list. */
 function askClose(e, t, run) {
-  const r = e.currentTarget.getBoundingClientRect(), x = (r.left + r.right) / 2, h = isPhone() ? 44 : 36, name = 26;   // heights of a line of the card and of its name line (see .cc in the styles)
+  const el = e.currentTarget, r = el.getBoundingClientRect(), x = (r.left + r.right) / 2;
   const y = e.clientY > 0 ? Math.max(r.top - 12, Math.min(e.clientY, r.bottom + 12)) : (r.top + r.bottom) / 2;          // a key press gives no pointer position
-  UI.pop({ left: x - 22, right: x - 22, top: y - h / 2 - 4 - name, bottom: y + h / 2 + 4 }, close => html`<${CloseChoice} t=${S.tasks.get(t.id)} close=${close} run=${run}/>`, { noSheet: true, over: true });
+  const find = el.closest('.find'), back = find ? (isTouch() ? null : find.querySelector('input')) : el;               // in search the keyboard goes back to the search box
+  UI.pop({ left: x - 22, right: x - 22, top: y, bottom: y }, close => html`<${CloseChoice} t=${S.tasks.get(t.id)} close=${close} run=${run} back=${back}/>`, { noSheet: true, over: true });
+}
+/** For the keyboard: when a task leaves the list its circle goes with it. Returns a step that hands the keyboard to the next circle (or the one before). */
+function heir(el) {
+  if (!el || document.activeElement !== el) return null;
+  const all = [...document.querySelectorAll('.chk')], i = all.indexOf(el);
+  return () => {
+    if (el.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
+    const n = all.slice(i + 1).find(x => x.isConnected) || all.slice(0, i).reverse().find(x => x.isConnected);
+    if (n) n.focus();
+  };
 }
 function useComplete(t) {
-  const [going, setGoing] = useState(false);
-  const fade = fn => { setGoing(true); setTimeout(() => { fn(); setGoing(false); }, 240); };
-  return [going, e => { if (!going) askClose(e, t, fade); }];
+  const [going, setGoing] = useState(false), from = useRef(null);
+  const fade = fn => { setGoing(true); setTimeout(() => { const next = heir(from.current); fn(); setGoing(false); if (next) setTimeout(next, 0); }, 240); };
+  return [going, e => { if (going) return; from.current = e.clientY > 0 ? null : e.currentTarget; askClose(e, t, fade); }];
 }
 
 function Meta({ t, showProj, showQ, noDate }) {
@@ -2567,7 +2640,7 @@ function NotNeededDialog({ id, close }) {
   const [chip, setChip] = useState(c0), [txt, setTxt] = useState(c0 ? cur.slice(c0.length + 2) : cur), [once, setOnce] = useState(true), ref = useFocus();
   useEffect(() => { if (!t) close(); }, [!t]);
   if (!t) return null;
-  const rec = !t.checked && !!(t.due && t.due.recurring && t.due.string), why = [chip, txt.trim()].filter(Boolean).join(': ');
+  const rec = !t.checked && !!nextDate(t), why = [chip, txt.trim()].filter(Boolean).join(': ');      // on its last date a repeating task closes like any other
   const submit = e => { e.preventDefault(); close(); if (!(rec && once && A.nextRound(id, 'skip', why))) A.closeTask(id, 'notneeded', why); };
   return html`<div class="scrim" style="z-index:250" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><form class="dlg nn-dlg" role="dialog" aria-label="Not needed" onSubmit=${submit}>
     <h2>${edit ? 'Why it was not needed' : 'Not needed'}</h2>
@@ -2785,7 +2858,8 @@ function App() {
     const r = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor || { left: 80, right: 80, top: 80, bottom: 80 };
     setPops(p => [...p, { id: uid(), rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, render: renderFn, opts: opts || {} }]);
   };
-  UI.toast = (msg, fn, label, more) => { const id = uid(); setToasts(t => [...t.slice(-2), { id, msg, fn, label, more }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
+  // key: the task a message with an Undo is about. A newer message about the same task replaces the older one, so two Undo buttons for one task are never on the screen.
+  UI.toast = (msg, fn, label, key) => { const id = uid(); setToasts(t => [...(key ? t.filter(x => x.key !== key) : t).slice(-2), { id, msg, fn, label, key }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
   UI.openTask = id => setDetail(id); UI.quickAdd = d => setQa(d || {}); UI.confirm = o => setDlg(o); UI.form = f => setForm(f); UI.notNeeded = id => setNn(id);
   UI.settings = sec => setPrefs(sec || 'general'); UI.search = () => setFind(true); UI.closeSide = () => setDrawer(false);
   const toggleSide = () => { if (isPhone()) setDrawer(d => !d); else setSideOpen(o => { ls.set('side', !o); return !o; }); };
@@ -2799,7 +2873,7 @@ function App() {
         else if (s.qa) setQa(null); else if (s.prefs) setPrefs(null); else if (s.detail) setDetail(null); else if (s.drawer) setDrawer(false);
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setFind(true); return; }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!s.pops.length && !s.dlg && !s.nn && !s.form) setFind(true); return; }   // not underneath a card, a menu or a question that is open
       const el = e.target, typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
       if (typing || e.metaKey || e.ctrlKey || e.altKey || s.qa || s.find || s.prefs || s.dlg || s.form || s.nn || s.pops.length) return;
       const k = e.key.toLowerCase();
@@ -2868,8 +2942,7 @@ function App() {
     ${dlg ? html`<${ConfirmDialog} o=${dlg} close=${() => setDlg(null)}/>` : null}
     ${pops.map(p => html`<${PopView} key=${p.id} p=${p} close=${() => setPops(x => x.filter(y => y.id !== p.id))}/>`)}
     <div class="toastbox" role="status" aria-live="polite">${toasts.map(t => html`<div class="toast" key=${t.id}><span>${t.msg}</span>
-      ${t.fn ? html`<button onClick=${() => { t.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.label || 'Undo'}</button>` : null}
-      ${t.more ? html`<button onClick=${() => { t.more.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.more.label}</button>` : null}</div>`)}</div>
+      ${t.fn ? html`<button onClick=${() => { t.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.label || 'Undo'}</button>` : null}</div>`)}</div>
   </div>`;
 }
 
