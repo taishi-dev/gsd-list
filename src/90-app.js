@@ -1,26 +1,33 @@
 /* ===== App shell: dialogs, search, settings, keyboard, phone navigation ===== */
+/* A question that is open over the page lies above the messages (300) and below cards and menus (310): a message about
+   the task closed before must never cover one of its buttons or take a tap that was meant for it. */
 function ConfirmDialog({ o, close }) {
-  return html`<div class="scrim" style="z-index:250" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><div class="dlg" role="alertdialog" aria-label=${o.title}>
+  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><div class="dlg" role="alertdialog" aria-label=${o.title}>
     <h2>${o.title}</h2><p>${o.text}</p>
     <div class="row"><button class="btn sec" onClick=${close}>Cancel</button>${o.alt ? html`<button class="btn sec" onClick=${() => { close(); o.alt.fn(); }}>${o.alt.label}</button>` : null}<button class=${cx('btn pri')} onClick=${() => { close(); o.onOk(); }}>${o.ok || 'OK'}</button></div></div></div>`;
 }
 /** "Not needed": the task leaves the list without being done. The reason is optional: one tap on a ready one, a few words, or nothing.
     A repeating task is skipped for this time unless he stops it for good. On a task already closed as not needed it edits the reason. */
-function NotNeededDialog({ id, close }) {
+function NotNeededDialog({ id, close, then }) {
   const t = S.tasks.get(id), edit = !!t && t.closedAs === 'notneeded' && t.checked, cur = edit ? closedWhy(t) : '';
   const c0 = CLOSE_REASONS.find(r => cur === r || cur.startsWith(r + ': ')) || '';
   const [chip, setChip] = useState(c0), [txt, setTxt] = useState(c0 ? cur.slice(c0.length + 2) : cur), [once, setOnce] = useState(true), ref = useFocus();
   useEffect(() => { if (!t) close(); }, [!t]);
+  useEffect(() => () => { if (then) then(); }, []);      // the close step that opened this box gets the keyboard back when it closes
   if (!t) return null;
   const rec = !t.checked && !!nextDate(t), why = [chip, txt.trim()].filter(Boolean).join(': ');      // on its last date a repeating task closes like any other
+  // what else saving does, said before he saves: open sub-tasks close with it, and a change of outcome takes along the sub-tasks that were closed with it
+  const kids = !t.checked && !(rec && once) ? descendants(id).filter(k => !k.checked).length : 0, along = t.checked && !edit ? closedWith(t).length : 0;
+  const also = kids ? 'Also closes its ' + kids + (kids === 1 ? ' open sub-task.' : ' open sub-tasks.') : along ? 'Also changes the ' + along + (along === 1 ? ' sub-task' : ' sub-tasks') + ' closed with it.' : '';
   const submit = e => { e.preventDefault(); close(); if (!(rec && once && A.nextRound(id, 'skip', why))) A.closeTask(id, 'notneeded', why); };
-  return html`<div class="scrim" style="z-index:250" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><form class="dlg nn-dlg" role="dialog" aria-label="Not needed" onSubmit=${submit}>
+  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><form class="dlg nn-dlg" role="dialog" aria-label="Not needed" onSubmit=${submit}>
     <h2>${edit ? 'Why it was not needed' : 'Not needed'}</h2>
     <p><b>${clip(plainText(titleOf(t)) || 'This task', 90)}</b>${edit ? '' : t.checked ? ' changes from done to not needed.' : rec ? ' repeats (' + t.due.string + ').' : ' leaves the list without being done. It stays under Closed, marked as not needed.'}</p>
     ${rec ? html`<div class="seg" role="group" aria-label="How long">
         <button type="button" class=${cx(once && 'on')} aria-pressed=${once ? 'true' : 'false'} onClick=${() => setOnce(true)}>Skip this time</button>
         <button type="button" class=${cx(!once && 'on')} aria-pressed=${once ? 'false' : 'true'} onClick=${() => setOnce(false)}>Stop for good</button></div>
       <p class="nn-note">${once ? 'It moves to its next date and keeps repeating.' : 'It stops repeating and stays under Closed, marked as not needed.'}</p>` : null}
+    ${also ? html`<p class="nn-note nn-also">${also}</p>` : null}
     <div class="nn-lb">Why? <span>Optional</span></div>
     <div class="chips">${CLOSE_REASONS.map(r => html`<button type="button" key=${r} class=${cx('chip', chip === r && 'on')} aria-pressed=${chip === r ? 'true' : 'false'} onClick=${() => setChip(chip === r ? '' : r)}>${r}</button>`)}</div>
     <input ref=${ref} id="nn-why" class="fld" value=${txt} maxlength="200" autocomplete="off" aria-label="Reason in your own words" placeholder=${chip ? 'Add a few words' : 'Or say it in your own words'} onInput=${e => setTxt(e.target.value)}/>
@@ -31,7 +38,7 @@ function FormDialog({ f, close }) {
   const [v, setV] = useState({ ...f.initial }), ref = useFocus();
   const ok = f.fields.every(x => !x.required || String(v[x.key] || '').trim());
   const submit = e => { e.preventDefault(); if (!ok) return; close(); f.onOk(v); };
-  return html`<div class="scrim" style="z-index:250" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><form class="dlg" onSubmit=${submit}>
+  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><form class="dlg" onSubmit=${submit}>
     <h2>${f.title}</h2>
     ${f.fields.map((x, i) => (x.type === 'check'
       ? html`<label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input id=${'f-' + x.key} type="checkbox" checked=${!!v[x.key]} onChange=${e => setV({ ...v, [x.key]: e.target.checked })}/>${x.label}</label>`
@@ -225,14 +232,14 @@ function App() {
   const [route, setRoute] = useState(parseHash()), [sideOpen, setSideOpen] = useState(() => ls.get('side', true)), [drawer, setDrawer] = useState(false);
   const [pops, setPops] = useState([]), [toasts, setToasts] = useState([]);
   const [qa, setQa] = useState(null), [detail, setDetail] = useState(null), [find, setFind] = useState(false), [prefs, setPrefs] = useState(null), [dlg, setDlg] = useState(null), [form, setForm] = useState(null), [nn, setNn] = useState(null);
-  const live = useRef({}); live.current = { pops, qa, detail, find, prefs, dlg, form, nn, drawer, sideOpen, route };
+  const live = useRef({}), nnThen = useRef(null); live.current = { pops, qa, detail, find, prefs, dlg, form, nn, drawer, sideOpen, route };
   UI.pop = (anchor, renderFn, opts) => {
     const r = anchor && anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor || { left: 80, right: 80, top: 80, bottom: 80 };
     setPops(p => [...p, { id: uid(), rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, render: renderFn, opts: opts || {} }]);
   };
   // key: the task a message with an Undo is about. A newer message about the same task replaces the older one, so two Undo buttons for one task are never on the screen.
   UI.toast = (msg, fn, label, key) => { const id = uid(); setToasts(t => [...(key ? t.filter(x => x.key !== key) : t).slice(-2), { id, msg, fn, label, key }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
-  UI.openTask = id => setDetail(id); UI.quickAdd = d => setQa(d || {}); UI.confirm = o => setDlg(o); UI.form = f => setForm(f); UI.notNeeded = id => setNn(id);
+  UI.openTask = id => setDetail(id); UI.quickAdd = d => setQa(d || {}); UI.confirm = o => setDlg(o); UI.form = f => setForm(f); UI.notNeeded = (id, then) => { nnThen.current = then || null; setNn(id); };
   UI.settings = sec => setPrefs(sec || 'general'); UI.search = () => setFind(true); UI.closeSide = () => setDrawer(false);
   const toggleSide = () => { if (isPhone()) setDrawer(d => !d); else setSideOpen(o => { ls.set('side', !o); return !o; }); };
   useEffect(() => {
@@ -247,6 +254,17 @@ function App() {
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); if (!s.pops.length && !s.dlg && !s.nn && !s.form) setFind(true); return; }   // not underneath a card, a menu or a question that is open
       const el = e.target, typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
+      if (e.key === 'Tab' && (s.dlg || s.nn || s.form) && !s.pops.length) {                 // Tab stays inside a question that is open over the page
+        const d = [...document.querySelectorAll('.dlg')].pop(), els = d ? [...d.querySelectorAll('button,input,select,textarea,a[href]')].filter(x => !x.disabled && x.tabIndex >= 0 && x.getClientRects().length) : [];
+        const i = els.indexOf(document.activeElement), n = els.length;
+        if (n && (i < 0 || i === (e.shiftKey ? 0 : n - 1))) { e.preventDefault(); els[e.shiftKey ? n - 1 : 0].focus(); }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {   // the newest message's Undo. In a text field Ctrl+Z stays the text's own undo.
+        const b = typing || s.pops.length || s.dlg || s.nn || s.form ? null : [...document.querySelectorAll('.toast button[data-undo]')].pop();
+        if (b) { e.preventDefault(); b.click(); }
+        return;
+      }
       if (typing || e.metaKey || e.ctrlKey || e.altKey || s.qa || s.find || s.prefs || s.dlg || s.form || s.nn || s.pops.length) return;
       const k = e.key.toLowerCase();
       if (Date.now() - gAt < 1200) { gAt = 0; const to = { i: 'inbox', t: 'today', u: 'upcoming', x: 'matrix', c: 'completed', f: 'filters-labels' }[k]; if (to) { e.preventDefault(); setDetail(null); go(to); } return; }
@@ -310,11 +328,11 @@ function App() {
     ${find ? html`<${SearchModal} close=${() => setFind(false)}/>` : null}
     ${prefs ? html`<${SettingsModal} section=${prefs} close=${() => setPrefs(null)}/>` : null}
     ${form ? html`<${FormDialog} f=${form} close=${() => setForm(null)}/>` : null}
-    ${nn ? html`<${NotNeededDialog} key=${nn} id=${nn} close=${() => setNn(null)}/>` : null}
+    ${nn ? html`<${NotNeededDialog} key=${nn} id=${nn} then=${nnThen.current} close=${() => setNn(null)}/>` : null}
     ${dlg ? html`<${ConfirmDialog} o=${dlg} close=${() => setDlg(null)}/>` : null}
     ${pops.map(p => html`<${PopView} key=${p.id} p=${p} close=${() => setPops(x => x.filter(y => y.id !== p.id))}/>`)}
     <div class="toastbox" role="status" aria-live="polite">${toasts.map(t => html`<div class="toast" key=${t.id}><span>${t.msg}</span>
-      ${t.fn ? html`<button onClick=${() => { t.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.label || 'Undo'}</button>` : null}</div>`)}</div>
+      ${t.fn ? html`<button data-undo=${t.label ? null : '1'} title=${t.label ? null : 'Undo (Ctrl+Z)'} aria-keyshortcuts=${t.label ? null : 'Control+Z Meta+Z'} onClick=${() => { t.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.label || 'Undo'}</button>` : null}</div>`)}</div>
   </div>`;
 }
 

@@ -85,7 +85,7 @@ What the database does about it (a trigger on `public.docs`, the same for every 
 - It refuses a close that does not say `closedAs`, a `"notneeded"` without `closedWhy`, any value other than the two, `deleted = true` on a task, and deleting a task row. The error message says what to write instead. Fix the statement and run it again: there is no way around the rule and none is needed.
 - It refuses a merge aimed at a task id that does not exist (it would add an empty task and leave the real one open). Check the id.
 - It stays on. Since 25 Dec 2026 a second rule (the event trigger `gsd_guard_lock`) refuses any command that disables, drops or changes the trigger, and the trigger fires in every session mode. That day a session had switched it off for one statement and hidden every closed task. Never try this, and never look for another way around a refusal.
-- It fills in `closedBy` and `completedAt`. When you reopen a task (`{"checked": false}`) it clears all four fields.
+- It fills in `closedBy` and `completedAt`. When you reopen a task (`{"checked": false}`) it clears all four fields. `closedBy` always names the writer of the closing write, whatever the write says: `"claude"` for a session, `"you"` for the app. (So when he reopens a task that a session closed and takes that back with "Undo" in the app, it counts as closed by him. The log still shows who closed it first.)
 - It never refuses him: in the app the circle on a task asks "Done" or "Not needed" in one step (since 25 Dec 2026), with ready reasons he may skip. So a task closed as not needed with no `closedWhy` was closed by him.
 
 How to decide:
@@ -95,7 +95,7 @@ How to decide:
 - **You cannot tell which:** do not close it. Leave it open, set `status` to `"waiting"`, and ask him. A wrong "done" hides work that still has to happen.
 - **A task he should not have at all** (a duplicate you created, a mistake): close it as `"notneeded"` with that reason. It stays visible under Closed, which is the point: he can see what happened to it.
 - **Changing your mind:** merge the other `closedAs` with its own `closedWhy`. To put a task back on the list, merge `{"checked": false}` and add a log entry that says why.
-- **Sub-tasks** do not follow their parent in the database. Close each open sub-task yourself, with its own outcome.
+- **Sub-tasks** do not follow their parent in the database. Close each open sub-task yourself, with its own outcome. When you close a parent together with its sub-tasks, write the same `completedAt` on all of them (one timestamp of your own, for example `to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`): the app takes sub-tasks that carry exactly the parent's closing time as closed with it, and reopens them with it. When you leave the field out, the database stamps each row by itself, and the times can differ by a millisecond.
 - **A repeating task** (`due.recurring` is true) is not closed when one round is over. Move `due.date` to the next date, and add a log entry: `Done this round: ...` or `Not needed this time: ...`. Close it (as not needed, with the reason) only when the whole habit stops.
 
 Every closed task has a `closedAs` since 25 Dec 2026. The tasks closed before 22 Dec 2026 (the day the database started to enforce this) had none at first: 19 were labelled from their own log on 22 Dec, and the other 122 were marked done on 25 Dec 2026, when he said that every old task was done (each of them has a log entry that says so). If you ever meet a closed task without `closedAs`, do not guess an outcome: ask him.

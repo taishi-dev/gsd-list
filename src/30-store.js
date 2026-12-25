@@ -147,8 +147,16 @@ const projName = id => { const p = projOf(id); return p ? p.name : 'Inbox'; };
 const sectionsOf = pid => [...S.sections.values()].filter(s => s.projectId === pid).sort(byOrder);
 const labelList = () => [...S.labels.values()].sort(byOrder);
 const dateOpts = () => ({ today: todayYmd(), dmy: false });
+/** How a repeating task goes on from its present date: { next } is the date it moves to, { last } says this is its last
+    time, { unread } that its wording is not one the app can work out (it then closes like a task that does not repeat).
+    Null when the task does not repeat at all. */
+const roundOf = t => {
+  if (!(t && t.due && t.due.recurring && t.due.string)) return null;
+  const sp = DateNL.spec(t.due.string, dateOpts()); if (!sp) return { unread: true };
+  const nx = DateNL.next(sp, t.due.date, todayYmd()); return nx ? { next: nx } : { last: true };
+};
 /** The date a repeating task moves to after its present one. Null when it does not repeat, or when this is its last time. */
-const nextDate = t => { if (!(t && t.due && t.due.recurring && t.due.string)) return null; const sp = DateNL.spec(t.due.string, dateOpts()); return (sp && DateNL.next(sp, t.due.date, todayYmd())) || null; };
+const nextDate = t => { const r = roundOf(t); return (r && r.next) || null; };
 /** The sub-tasks that were closed in the same step as a closed task: they carry its closing time. */
 const closedWith = t => (t && t.checked && t.completedAt ? descendants(t.id).filter(k => k.checked && k.completedAt === t.completedAt) : []);
 const OPENED = { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null };
@@ -198,7 +206,7 @@ const A = {
     // whether the task still stands where this step left it: a later step or another device must not be written over.
     UI.toast((how === 'skip' ? 'Skipped this time. Next: ' : 'Completed. Next: ') + next, () => {
       const c = S.tasks.get(id); if (!c || c.checked || !c.due || c.due.date !== nx) return;
-      A.updateTask(id, how === 'skip' ? { due: prev } : { due: prev, lastCompletedAt: prevLast }, 'Undone: back to ' + fmtDay(prev.date, S.settings, true));
+      A.updateTask(id, how === 'skip' ? { due: prev } : { due: prev, lastCompletedAt: prevLast }, 'Undone: back to ' + (prev.date ? fmtDay(prev.date, S.settings, true) : 'no date'));   // a repeating task can come without a date
     }, null, id);
     return true;
   },
@@ -225,7 +233,8 @@ const A = {
     const f = { checked: true, completedAt: nowIso(), closedAs: as, closedWhy: why, closedBy: 'you' };
     all.forEach(k => A.updateTask(k.id, f));
     UI.toast(as === 'notneeded' ? (n > 1 ? n + ' tasks closed as not needed' : 'Closed as not needed') : n + (n > 1 ? ' tasks completed' : ' task completed'),
-      () => all.forEach(k => { const c = S.tasks.get(k.id); if (c && c.checked && c.completedAt === f.completedAt) A.updateTask(k.id, OPENED); }), null, id);
+      // Undo reopens only what this step closed and nobody touched since: a sub-task that got another outcome or its own reason afterwards stays closed
+      () => all.forEach(k => { const c = S.tasks.get(k.id); if (stands(k.id) && c.completedAt === f.completedAt) A.updateTask(k.id, OPENED); }), null, id);
   },
   /** Reopens a closed task, and with it the sub-tasks that were closed in the same step.
       say: show a message with an Undo that gives each of them its outcome, its reason and its closing time back. */

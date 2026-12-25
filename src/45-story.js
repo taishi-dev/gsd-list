@@ -58,7 +58,9 @@ function timelineOf(t) {
   for (const c of t.comments || []) ev.push({ at: c.postedAt || t.createdAt || '', by: 'note', text: c.content || '', note: true, link: c.attachment && c.attachment.url ? c.attachment.url : null });
   if (t.eis && t.eis.by === 'claude' && t.eis.at) ev.push({ at: t.eis.at, by: 'claude', text: 'Sorted into the matrix' + (t.eis.reason ? ': ' + t.eis.reason : '') });
   // The closing entry. The app writes one into the log itself; a task closed elsewhere gets it from its outcome fields.
-  const said = closedAs(t) === 'notneeded' ? /^(Not needed|Changed to not needed)/ : /^(Completed|Done\b|Changed to done)/;
+  // Any closing line at that time counts, whatever it says: the outcome may have been changed later, and that change
+  // has its own line ("Changed to ...") at its own time. A second closing line in today's words would be untrue.
+  const said = /^(Completed|Done\b|Not needed|Changed to (done|not needed))/;
   if (t.checked && t.completedAt && !log.some(([, e]) => said.test(e.text) && Math.abs(Date.parse(e.at) - Date.parse(t.completedAt)) < 120000))
     ev.push({ at: t.completedAt, by: t.closedBy === 'claude' ? 'claude' : t.closedBy === 'you' ? 'you' : 'app', text: closeNote(closedAs(t), closedWhy(t)) });
   return ev.sort((a, b) => ((Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)) || String(a.k || '').localeCompare(String(b.k || '')));
