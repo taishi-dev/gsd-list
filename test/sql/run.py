@@ -364,6 +364,59 @@ def run():
     res, err = apply([{'op': 'remove', 'col': 'tasks', 'id': 'a-empty'}])
     check('he can still erase a task in the app', res and res['rows'][0]['deleted'] is True, json.dumps(res) + err)
 
+    # ---- history entries: whichever way an entry is sent, it ends in the map "log", where the app reads it
+    e0 = {'at': '2026-12-25T00:00:00.000Z', 'by': 'claude', 'text': 'Added'}
+    e1 = {'at': '2026-12-25T01:00:00.000Z', 'by': 'claude', 'text': 'Checked the mail', 'link': 'https://example.com/chat'}
+    dotted = lambda d: sorted(k for k in d if k.startswith('log.'))
+    psql("insert into public.docs (col, id, data) values ('tasks', 'h1', '%s')" % q({'content': 'History task', 'checked': False, 'log': {'k0': e0}}))
+    out, err, rc = upsert('h1', {'log.k1': e1, 'status': 'waiting'})
+    d = row('h1')['d']
+    check('a history entry sent as "log.<key>" lands in the log map', rc == 0 and d == {'content': 'History task', 'checked': False, 'status': 'waiting', 'log': {'k0': e0, 'k1': e1}}, json.dumps(d) + err)
+    out, err, rc = merge('h1', {'log.k1': {'text': 'Checked the mail twice'}})
+    d = row('h1')['d']
+    check('... and a second write to the same key merges into that entry', rc == 0 and d['log'] == {'k0': e0, 'k1': dict(e1, text='Checked the mail twice')} and dotted(d) == [], json.dumps(d) + err)
+    out, err, rc = psql("insert into public.docs (col, id, data) values ('tasks', 'h2', '%s')" % q({'content': 'New, with a dotted entry', 'log.a': e0, 'log.b.c': e1}))
+    check('... also on a task that is new, and with a dot inside the key', rc == 0 and row('h2')['d'] == {'content': 'New, with a dotted entry', 'log': {'a': e0, 'b.c': e1}}, json.dumps(row('h2')) + err)
+    out, err, rc = psql("update public.docs set data = jsonb_set(data, '{log.direct}', '%s'::jsonb) where col = 'tasks' and id = 'h2'" % q(e0))
+    d = row('h2')['d']
+    check('... and however the write is spelled', rc == 0 and d['log'] == {'a': e0, 'b.c': e1, 'direct': e0} and dotted(d) == [], json.dumps(d) + err)
+    # entries that were stored the old way (here: written in replica mode, where this trigger does not fire) move at the next write
+    old = {'log.old1': {'at': '2026-12-23T00:00:00.000Z', 'by': 'claude', 'text': 'Stored the old way'}, 'log.k1': {'text': 'A later word'}}
+    out, err, rc = psql("set session_replication_role = replica; update public.docs set data = data || '%s'::jsonb where col = 'tasks' and id = 'h1'" % q(old))
+    pre = rc == 0 and dotted(row('h1')['d']) == ['log.k1', 'log.old1']
+    out, err, rc = merge('h1', {'priority': 2})
+    d = row('h1')['d']
+    check('entries stored the old way move into the map at the next write to their task', pre and rc == 0 and dotted(d) == [] and d['log'] == {'k0': e0, 'k1': dict(e1, text='A later word'), 'old1': old['log.old1']} and d['priority'] == 2 and d['content'] == 'History task', json.dumps(d) + err)
+    # nothing is dropped: what is not an entry stays where it was sent
+    out, err, rc = merge('h1', {'log.note': 'just words', 'log.': {'text': 'no key'}, 'logbook': {'x': 1}, 'log.list': [1]})
+    d = row('h1')['d']
+    check('a value that is not an entry, and a key without a name, stay as they were sent', rc == 0 and d['log.note'] == 'just words' and d['log.'] == {'text': 'no key'} and d['logbook'] == {'x': 1} and d['log.list'] == [1] and sorted(d['log']) == ['k0', 'k1', 'old1'], json.dumps(d) + err)
+    psql("insert into public.docs (col, id, data) values ('tasks', 'h3', '%s'), ('tasks', 'h4', '%s')" % (q({'content': 'Log is a list', 'log': [1, 2]}), q({'content': 'Log is empty', 'log': None})))
+    out, err, rc = merge('h3', {'log.k': {'text': 'x'}})
+    out2, err2, rc2 = merge('h4', {'log.k': {'text': 'x'}})
+    check('a "log" that is not a map is never replaced, and an empty one becomes a map', rc == 0 and row('h3')['d'] == {'content': 'Log is a list', 'log': [1, 2], 'log.k': {'text': 'x'}} and rc2 == 0 and row('h4')['d'] == {'content': 'Log is empty', 'log': {'k': {'text': 'x'}}}, json.dumps(row('h3')) + json.dumps(row('h4')) + err + err2)
+    out, err, rc = psql("insert into public.docs (col, id, data) values ('meta', 'm-log', '%s')" % q({'log.k': {'text': 'x'}}))
+    check('only tasks are touched', rc == 0 and row('m-log', 'meta')['d'] == {'log.k': {'text': 'x'}}, json.dumps(row('m-log', 'meta')) + err)
+    # the app: its own form passes unchanged, and a dotted entry from it is moved too
+    apply([{'op': 'set', 'col': 'tasks', 'id': 'h5', 'data': {'content': 'App history', 'checked': False}}])
+    res, err = apply([{'op': 'update', 'col': 'tasks', 'id': 'h5', 'data': {'log': {'app1': {'at': '2026-12-25T02:00:00.000Z', 'by': 'you', 'text': 'Edited'}}}},
+                      {'op': 'update', 'col': 'tasks', 'id': 'h5', 'data': {'log.app2': {'at': '2026-12-25T02:01:00.000Z', 'by': 'you', 'text': 'Dotted'}}},
+                      {'op': 'set', 'col': 'tasks', 'id': 'h6', 'data': {'content': 'Whole document', 'log.app3': {'at': '2026-12-25T02:02:00.000Z', 'by': 'you', 'text': 'Set'}}}])
+    d = res['rows'][1]['data'] if res else {}
+    d6 = res['rows'][2]['data'] if res else {}
+    check('writes from the app: the map form is unchanged, the dotted form is moved, and the app gets the stored document back', res and res['rejected'] == [] and res['rows'][0]['data']['log'] == {'app1': {'at': '2026-12-25T02:00:00.000Z', 'by': 'you', 'text': 'Edited'}} and sorted(d['log']) == ['app1', 'app2'] and dotted(d) == [] and d == row('h5')['d'] and d6 == {'content': 'Whole document', 'log': {'app3': {'at': '2026-12-25T02:02:00.000Z', 'by': 'you', 'text': 'Set'}}}, json.dumps(res) + err)
+    # the rule about closing sees the final document
+    out, err, rc = upsert('h2', {'checked': True, 'log.c': {'text': 'Closing without an outcome'}})
+    d = row('h2')['d']
+    check('the close rule still refuses a close without an outcome that comes with a dotted entry', rc != 0 and 'without saying' in err and 'checked' not in d and 'c' not in d['log'], json.dumps(d) + err)
+    out, err, rc = upsert('h2', {'checked': True, 'closedAs': 'done', 'log.c': {'at': '2026-12-25T03:00:00.000Z', 'by': 'claude', 'text': 'Done: sent'}})
+    d = row('h2')['d']
+    check('... and a correct close with a dotted entry works', rc == 0 and d['closedAs'] == 'done' and d['closedBy'] == 'claude' and re.match(ISO, d['completedAt'] or '') and d['log']['c']['text'] == 'Done: sent' and dotted(d) == [], json.dumps(d) + err)
+    out, err, rc = psql("select string_agg(tgname, ',' order by tgname) from pg_trigger where tgrelid = 'public.docs'::regclass and not tgisinternal and tgtype & 2 = 2")
+    check('the move runs before the close rule, and the rule and its lock are as before', out == 'docs_b_log_fold,docs_close_guard,docs_touch' and state() == 'A/31', out + ' ' + state() + err)
+    out, err, rc = psql("select count(*) from public.docs d, jsonb_each(d.data) e where d.col = 'tasks' and left(e.key, 4) = 'log.' and length(e.key) > 4 and jsonb_typeof(e.value) = 'object' and (d.data -> 'log' is null or jsonb_typeof(d.data -> 'log') in ('object', 'null'))")
+    check('no entry is left outside the map', out == '0', out + err)
+
 
 
 main()

@@ -141,7 +141,7 @@ The four blocks: important and urgent = Do it immediately, important only = Deci
 He reads what happened in Obsidian and in the app, and other sessions read it to know where things stand. So whenever you start, change, block or finish work on a task, write all three in the same update:
 
 1. **`status`**: `"doing"` (ongoing), `"waiting"` (on him or on someone else), `"todo"` (not started), or null to let the app decide. A finished or dropped task is not a status: close it as done or as not needed (see "How a task leaves the list").
-2. **`log`**: a map of entries. Add one with a new key; never remove or rewrite old ones. `{"at": ISO time, "by": "claude", "text": "what you did and why, one or two sentences", "link": "the chat or document URL"}`.
+2. **`log`**: a map of entries. Add one with a new key; never remove or rewrite old ones. `{"at": ISO time, "by": "claude", "text": "what you did and why, one or two sentences", "link": "the chat or document URL"}`. The entry goes inside the map: merge `{"log": {"<new key>": {...}}}`, as the example below does. Do not write it as a top-level key `"log.<key>"`: that dotted form belongs to other databases, and the app only reads the map. (Since 25 Dec 2026 the database moves an entry sent that way into the map, so it is no longer lost; 26 entries had been stored out of sight before that.)
 3. **`story`**: `{"text": Markdown, "at": ISO time, "by": "claude"}`. The whole story so far in 2 to 6 short lines: what was done and why, what changed and why. Write "I ..." for what he did and "Claude ..." for what a session did. Give a reason only when the task, a note or the log states it: never guess one. No em dashes. Replace the story each time, so it stays short.
 
 ```sql

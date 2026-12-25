@@ -57,6 +57,7 @@ Project `gsd-list` in the Supabase organization `driving-school` (free plan, ref
 
 - Only the owner can read or write: every rule goes through `public.gsd_is_owner()`.
 - There is exactly one account. Public sign-up is closed by a trigger. The account is created once, in the app, through a one-time setup link (`<app address>#setup=<code>`): the database only stores the SHA-256 of the code.
+- A task's history always ends in the map `log`, where the app reads it: the trigger `docs_b_log_fold` moves an entry that a session sent as a top-level key `log.<key>` into that map. It fires before the close rule and drops nothing.
 - A free project pauses after about a week without use. Nothing is lost: open the Supabase dashboard and restore it. The app keeps working from its local copy meanwhile and sends its changes afterwards.
 
 ### Forgotten password

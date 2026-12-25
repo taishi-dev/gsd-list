@@ -19,7 +19,7 @@ create table if not exists public.docs (
   constraint docs_data_ok check (jsonb_typeof(data) = 'object')
 );
 create index if not exists docs_updated_at_idx on public.docs (updated_at);
-comment on table public.docs is 'GSD list documents. col = collection, id = document id, data = the document. HOW A TASK LEAVES THE LIST: it is closed with an outcome, never erased. Merge {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"} into data. closedWhy is required for "notneeded" (why it is not needed, also for a duplicate or a mistake) and optional for "done" (the result). completedAt and closedBy are filled in by the database. Never set deleted on a task and never delete a task row: only the owner erases, in the app. "Remove it" or "take it off the list" means: close it with its outcome (a closed task is off his list and stays under Closed). Never switch off, drop or change the triggers and functions that keep this rule, not even for one statement. To reopen a task, merge {"checked": false}. Every closed task has closedAs: if you meet one without it, do not guess an outcome, ask him.';
+comment on table public.docs is 'GSD list documents. col = collection, id = document id, data = the document. HOW A TASK LEAVES THE LIST: it is closed with an outcome, never erased. Merge {"checked": true, "closedAs": "done" or "notneeded", "closedWhy": "<one line>"} into data. closedWhy is required for "notneeded" (why it is not needed, also for a duplicate or a mistake) and optional for "done" (the result). completedAt and closedBy are filled in by the database. Never set deleted on a task and never delete a task row: only the owner erases, in the app. "Remove it" or "take it off the list" means: close it with its outcome (a closed task is off his list and stays under Closed). Never switch off, drop or change the triggers and functions that keep this rule, not even for one statement. To reopen a task, merge {"checked": false}. Every closed task has closedAs: if you meet one without it, do not guess an outcome, ask him. HISTORY: a task''s history is the map "log" inside data. Add an entry by merging {"log": {"<new key>": {"at": "<ISO time>", "by": "claude", "text": "<what you did and why>", "link": "<chat or document URL>"}}}. Never rewrite or remove older entries. (An entry sent as a top-level key "log.<key>" is moved into that map for you; the app only reads the map.)';
 
 create or replace function private.gsd_touch() returns trigger
 language plpgsql set search_path = '' as $$
@@ -273,6 +273,44 @@ begin
 end $$;
 grant execute on function public.gsd_apply(jsonb) to authenticated;
 grant execute on function public.gsd_jsonb_merge(jsonb, jsonb) to authenticated;
+
+-- ---------------------------------------------------------------- history entries
+-- A task's history is the map "log" inside data: {"<key>": {"at", "by", "text", "link"}}, one entry per key.
+-- Some writers send an entry as a top-level key "log.<key>" instead (the dotted path of other databases). The app
+-- does not look there, so such an entry was stored but never shown (this happened to 26 entries in December 2026).
+-- This trigger moves an entry sent that way into the map, merged like any other write, on every write to a task.
+-- So both forms end in the same place, and entries stored the old way move at the next write to their task.
+-- Nothing is dropped: a value that is not an object, a key without a name ("log.") and a "log" that is not a map
+-- are left exactly as they were sent.
+-- Its name sorts before docs_close_guard on purpose: triggers of one kind fire in the order of their names, so the
+-- rule about closing always sees the final document.
+create or replace function private.gsd_log_fold() returns trigger
+language plpgsql set search_path = '' as $$
+declare
+  src jsonb := new.data;
+  lg jsonb;
+  k text; v jsonb;
+  moved boolean := false;
+begin
+  if new.col <> 'tasks' or src is null or jsonb_typeof(src) <> 'object' then return new; end if;
+  lg := src -> 'log';
+  if lg is null or jsonb_typeof(lg) = 'null' then
+    lg := '{}'::jsonb;
+  elsif jsonb_typeof(lg) <> 'object' then
+    return new;
+  end if;
+  for k, v in select e.key, e.value from jsonb_each(src) e
+              where left(e.key, 4) = 'log.' and length(e.key) > 4 and jsonb_typeof(e.value) = 'object'
+              order by e.key loop
+    lg := public.gsd_jsonb_merge(lg, jsonb_build_object(substr(k, 5), v));
+    new.data := new.data - k;
+    moved := true;
+  end loop;
+  if moved then new.data := new.data || jsonb_build_object('log', lg); end if;
+  return new;
+end $$;
+create or replace trigger docs_b_log_fold before insert or update on public.docs
+  for each row execute function private.gsd_log_fold();
 
 -- ---------------------------------------------------------------- sign-in setup
 -- Tells the sign-in screen whether the owner account exists yet. Nothing else is revealed.
