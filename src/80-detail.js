@@ -46,7 +46,7 @@ function TaskDetail({ id, close }) {
             ${head ? null : html`<${Chk} t=${t} onClick=${go2}/>`}
             <div style="flex:1;min-width:0">
               ${edit ? html`<div class="dt-edit">
-                  <textarea ref=${tRef} id="dt-title" class="ti" rows="1" value=${ti} placeholder="Task name" aria-label="Task name" onInput=${ev => setTi(ev.target.value)} onKeyDown=${keys}></textarea>
+                  <textarea ref=${tRef} id="dt-title" class="ti" rows="1" value=${ti} placeholder="Task name" aria-label="Task name" data-enter="send" onInput=${ev => setTi(ev.target.value)} onKeyDown=${keys}></textarea>
                   <textarea ref=${dRef} id="dt-desc" class="de" rows="2" value=${de} placeholder="Description" aria-label="Description" onInput=${ev => setDe(ev.target.value)} onKeyDown=${keys}></textarea>
                   <div class="row"><button class="btn sec" onClick=${() => setEdit(null)}>Cancel</button><button class="btn pri" onClick=${save}>Save</button></div></div>`
                 : html`<div class="dt-title" style=${t.checked ? { textDecoration: 'line-through', color: 'var(--fg-3)' } : null} onClick=${ev => { if (!ev.target.closest('a')) startEdit('title'); }}>${mdInline(titleOf(t))}</div>

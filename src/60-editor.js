@@ -117,7 +117,7 @@ function TaskEditor({ task, defaults, big, keepOpen, onDone }) {
   return html`<div class="ed" onClick=${stop}>
     <div class="ed-in">
       <div class="hlwrap"><div class="back" aria-hidden="true">${segs}</div>
-        <textarea ref=${ta} id=${big ? 'qa-name' : null} rows="1" value=${text} aria-label="Task name"
+        <textarea ref=${ta} id=${big ? 'qa-name' : null} rows="1" value=${text} aria-label="Task name" data-enter="send"
           placeholder=${task ? 'Task name' : 'Task name, e.g. Email Linh tomorrow 9am p1'}
           onInput=${e => { setText(e.target.value); setCaret(e.target.selectionStart); }} onKeyDown=${onKey}
           onKeyUp=${e => setCaret(e.target.selectionStart)} onClick=${e => setCaret(e.target.selectionStart)}></textarea></div>
@@ -207,6 +207,6 @@ function RepeatMenu({ due, onPick, close }) {
       ${due && due.recurring ? html`<${MI} icon="nodate" label="Does not repeat" onClick=${() => { onPick({ ...due, string: '', recurring: false }); close(); }}/>` : null}
     </div>
     <div class="timebox" style="width:auto;border-top:1px solid var(--line-2)"><label for="rep-in">Custom</label>
-      <input id="rep-in" class="fld" value=${q} placeholder="every 2 weeks, every 3rd fri…" onInput=${e => setQ(e.target.value)} onKeyDown=${e => { if (e.key === 'Enter' && ok) apply(q); }}/>
+      <input id="rep-in" class="fld" value=${q} placeholder="every 2 weeks, every 3rd fri…" onInput=${e => setQ(e.target.value)} onKeyDown=${e => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter' && ok) apply(q); }}/>
       <div class="row"><button class="btn pri" disabled=${!ok} onClick=${() => apply(q)}>Set repeat</button></div></div></div>`;
 }

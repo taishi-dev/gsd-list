@@ -224,13 +224,14 @@ const DateNL = (() => {
     }
     if (!sp) return null;
     let time = sp.time || null; delete sp.time;
+    const ends = [];                                 // where an end was typed: [from, to)
     for (let guard = 0; guard < 4; guard++) {
-      let mm, t, d;
+      let mm, t, d; const j0 = j;
       if ((mm = at(TAILS.start, s, j)) && (d = pDate(s, TAILS.start.lastIndex, { ...o, loose: true }))) { sp.start = d.date; j = d.end; continue; }
-      if ((mm = at(TAILS.until, s, j)) && (d = pDate(s, TAILS.until.lastIndex, { ...o, loose: true }))) { sp.until = d.date; j = d.end; continue; }
+      if ((mm = at(TAILS.until, s, j)) && (d = pDate(s, TAILS.until.lastIndex, { ...o, loose: true }))) { sp.until = d.date; j = d.end; ends.push([j0, j]); continue; }
       if ((mm = at(TAILS.forN, s, j))) {
         const n = +mm[1], u = mm[2].toLowerCase(), b = sp.start || o.today;
-        sp.until = u === 'day' ? add(b, n) : u === 'week' ? add(b, 7 * n) : u === 'month' ? addMonths(b, n) : addMonths(b, 12 * n); j = TAILS.forN.lastIndex; continue;
+        sp.until = u === 'day' ? add(b, n) : u === 'week' ? add(b, 7 * n) : u === 'month' ? addMonths(b, n) : addMonths(b, 12 * n); j = TAILS.forN.lastIndex; ends.push([j0, j]); continue;
       }
       if ((mm = at(TAILS.sp, s, j))) {
         const k = TAILS.sp.lastIndex - (/at\s+$/i.test(mm[0]) ? mm[0].replace(/^\s+/, '').length : 0);
@@ -238,7 +239,12 @@ const DateNL = (() => {
       }
       break;
     }
-    return { end: j, recur: sp, date: first(sp, o.today), time, string: s.slice(i, j).trim() };
+    // The wording is kept with the task and read again on every later day. An end typed in words that depend on the day
+    // ("until friday", "for 3 days", "until nov 10" without a year) would move along with the days and never come: in
+    // the kept wording it is written out as its date.
+    let str = '', last = i;
+    ends.forEach(([a, b], n) => { str += s.slice(last, a) + (n === ends.length - 1 ? ' until ' + sp.until : ''); last = b; });
+    return { end: j, recur: sp, date: first(sp, o.today), time, string: (str + s.slice(last, j)).trim() };
   }
 
   const DUR = rx('\\s+for\\s+(\\d{1,3})\\s*(minutes?|mins?|m|hours?|hrs?|h)' + B);

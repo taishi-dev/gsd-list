@@ -50,6 +50,22 @@ function changeNotes(t, f) {
   return out;
 }
 
+const byWhen = (a, b) => ((Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)) || String(a.k || '').localeCompare(String(b.k || ''));
+const logLines = t => Object.entries((t && t.log) || {}).filter(([, e]) => e && e.at && e.text).map(([k, e]) => ({ k, ...e })).sort(byWhen);
+const CLOSING = /^(Completed|Done\b|Not needed|Closed\b)/, ROUND = /^(Completed this round|Done this round|Done this time|Skipped this time|Not needed this time)/;
+/** Whether the history already holds the line for the close a task is in now. It is the last closing line that no
+    "Reopened" took back, written at the closing time. A line about one round of a repeating task is not it, a line from
+    before the task was reopened is not it, and a later "Changed to ..." is not it either. An open task needs none. */
+function closingSaid(t) {
+  if (!(t && t.checked && t.completedAt)) return true;
+  let cur = null, held = null;
+  for (const e of logLines(t)) {
+    if (CLOSING.test(e.text) && !ROUND.test(e.text)) cur = e;
+    else if (/^Reopening undone/.test(e.text)) { cur = held; held = null; }
+    else if (/^Reopened/.test(e.text)) { held = cur; cur = null; }
+  }
+  return !!cur && Math.abs(Date.parse(cur.at) - Date.parse(t.completedAt)) < 120000;
+}
 /** Everything that happened to a task, oldest first: log entries, notes (comments), and what the dates imply. */
 function timelineOf(t) {
   const ev = [], log = Object.entries(t.log || {}).filter(([, e]) => e && e.at && e.text);
@@ -57,13 +73,17 @@ function timelineOf(t) {
   for (const [k, e] of log) ev.push({ k, at: e.at, by: e.by || 'you', text: e.text, link: e.link || null });
   for (const c of t.comments || []) ev.push({ at: c.postedAt || t.createdAt || '', by: 'note', text: c.content || '', note: true, link: c.attachment && c.attachment.url ? c.attachment.url : null });
   if (t.eis && t.eis.by === 'claude' && t.eis.at) ev.push({ at: t.eis.at, by: 'claude', text: 'Sorted into the matrix' + (t.eis.reason ? ': ' + t.eis.reason : '') });
-  // The closing entry. The app writes one into the log itself; a task closed elsewhere gets it from its outcome fields.
-  // Any closing line at that time counts, whatever it says: the outcome may have been changed later, and that change
-  // has its own line ("Changed to ...") at its own time. A second closing line in today's words would be untrue.
-  const said = /^(Completed|Done\b|Not needed|Changed to (done|not needed))/;
-  if (t.checked && t.completedAt && !log.some(([, e]) => said.test(e.text) && Math.abs(Date.parse(e.at) - Date.parse(t.completedAt)) < 120000))
-    ev.push({ at: t.completedAt, by: t.closedBy === 'claude' ? 'claude' : t.closedBy === 'you' ? 'you' : 'app', text: closeNote(closedAs(t), closedWhy(t)) });
-  return ev.sort((a, b) => ((Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)) || String(a.k || '').localeCompare(String(b.k || '')));
+  // The closing entry. The app writes one into the log itself; a task closed elsewhere gets it here, from its outcome
+  // fields. When the outcome or the reason was changed after that close, today's fields are no longer what the close
+  // was: the first "Changed to ..." line then tells what it was before (the other outcome), and nothing is known of
+  // its reason or of who closed it. A closing line in today's words would be untrue.
+  if (t.checked && t.completedAt && !closingSaid(t)) {
+    const T = Date.parse(t.completedAt), since = logLines(t).filter(e => Date.parse(e.at) >= T - 1000);
+    const turn = since.find(e => /^Changed to (done|not needed)/.test(e.text)), edited = since.some(e => /^(Reason|Result)(: | removed)/.test(e.text));
+    const as = turn ? (/^Changed to not needed/.test(turn.text) ? 'done' : 'notneeded') : closedAs(t);
+    ev.push({ at: t.completedAt, by: turn ? 'app' : t.closedBy === 'claude' ? 'claude' : t.closedBy === 'you' ? 'you' : 'app', text: closeNote(as, turn || edited ? '' : closedWhy(t)) });
+  }
+  return ev.sort(byWhen);
 }
 const WHO = { you: 'You', claude: 'Claude', app: '', note: 'Note', todoist: 'Todoist' };
 /** A plain outline for tasks that have no written story yet. Facts only: it never guesses a reason. */

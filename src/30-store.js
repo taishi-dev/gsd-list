@@ -159,6 +159,10 @@ const roundOf = t => {
 const nextDate = t => { const r = roundOf(t); return (r && r.next) || null; };
 /** The sub-tasks that were closed in the same step as a closed task: they carry its closing time. */
 const closedWith = t => (t && t.checked && t.completedAt ? descendants(t.id).filter(k => k.checked && k.completedAt === t.completedAt) : []);
+/** Of those, the ones a change of the task's outcome takes along: they still carry the outcome and the reason they got in
+    that step. A sub-task that was given its own outcome or reason afterwards is its own matter. */
+const turnedWith = t => closedWith(t).filter(k => closedAs(k) === closedAs(t) && (k.closedWhy || null) === (t.closedWhy || null));
+const sameDue = (a, b) => !!a && !!b && (a.date || null) === (b.date || null) && (a.time || null) === (b.time || null) && (a.string || '') === (b.string || '') && !!a.recurring === !!b.recurring;
 const OPENED = { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null };
 const isOverdue = (t, today) => !!(t.due && t.due.date && (t.due.date < today));
 const activeCount = pid => (ix().byProj.get(pid) || []).filter(t => !t.checked).length;
@@ -199,34 +203,39 @@ const A = {
       Returns false when the task does not repeat (or has no next date), so the caller closes it. */
   nextRound(id, how, why) {
     const t = S.tasks.get(id), nx = t && !t.checked ? nextDate(t) : null; if (!nx) return false;
-    const prev = t.due, prevLast = t.lastCompletedAt || null, next = dueInfo({ date: nx }, S.settings).text;
-    if (how === 'skip') A.updateTask(id, { due: { ...t.due, date: nx } }, 'Not needed this time' + (why ? ': ' + noDot(why) : '') + '. Next: ' + fmtDay(nx, S.settings, true));
-    else A.updateTask(id, { due: { ...t.due, date: nx }, lastCompletedAt: nowIso() });
+    const prev = t.due, prevLast = t.lastCompletedAt || null, next = dueInfo({ date: nx }, S.settings).text, left = { ...t.due, date: nx }, at = nowIso();
+    if (how === 'skip') A.updateTask(id, { due: left }, 'Not needed this time' + (why ? ': ' + noDot(why) : '') + '. Next: ' + fmtDay(nx, S.settings, true));
+    else A.updateTask(id, { due: left, lastCompletedAt: at });
     // Undo gives the date back, and with it the time of the round completed before. Like every Undo here it first looks
-    // whether the task still stands where this step left it: a later step or another device must not be written over.
+    // whether the task still stands where this step left it: a later step or another device must not be written over
+    // (a date moved since, a repeat worded anew, another round completed).
     UI.toast((how === 'skip' ? 'Skipped this time. Next: ' : 'Completed. Next: ') + next, () => {
-      const c = S.tasks.get(id); if (!c || c.checked || !c.due || c.due.date !== nx) return;
+      const c = S.tasks.get(id); if (!c || c.checked || !sameDue(c.due, left) || (how !== 'skip' && (c.lastCompletedAt || null) !== at)) return;
       A.updateTask(id, how === 'skip' ? { due: prev } : { due: prev, lastCompletedAt: prevLast }, 'Undone: back to ' + (prev.date ? fmtDay(prev.date, S.settings, true) : 'no date'));   // a repeating task can come without a date
     }, null, id);
     return true;
   },
   /** A task leaves the list with an outcome: as = 'done' or 'notneeded', why = one optional line. Its open sub-tasks close
-      the same way. On a task that is already closed this changes the outcome, also for the sub-tasks closed with it. */
+      the same way. On a task that is already closed this changes the outcome, also for the sub-tasks that were closed with
+      it and still stand as that step left them (turnedWith). */
   closeTask(id, as, why) {
     const t = S.tasks.get(id); if (!t) return;
     as = as === 'notneeded' ? 'notneeded' : 'done'; why = String(why || '').trim() || null;
     const stands = k => { const c = S.tasks.get(k); return !!c && !!c.checked && closedAs(c) === as && (c.closedWhy || null) === why; };   // still as this step left it
     if (t.checked) {
+      // The history keeps what the close itself was. A task closed outside the app (by a Claude session, or before the
+      // app wrote such lines) has no line for it: it gets one now, in the words of the close as it stands, before those change.
+      const say = k => { if (!closingSaid(k)) patch('tasks', k.id, { log: { ...(k.log || {}), [logKey()]: { at: k.completedAt, by: k.closedBy === 'claude' ? 'claude' : k.closedBy === 'you' ? 'you' : 'app', text: closeNote(closedAs(k), closedWhy(k)) } } }); };
       if (t.closedAs === as) {                      // same outcome: only the line changes
         const old = t.closedWhy || null; if (why === (closedWhy(t) || null)) return;
-        A.updateTask(id, { closedWhy: why });
+        say(t); A.updateTask(id, { closedWhy: why });
         UI.toast(as === 'notneeded' ? 'Reason saved' : 'Saved', () => { if (stands(id)) A.updateTask(id, { closedWhy: old }); }, null, id);
         return;
       }
-      const same = [t, ...closedWith(t)];
+      const same = [t, ...turnedWith(t)], n = same.length, to = as === 'notneeded' ? 'not needed' : 'done';
       const before = same.map(k => ({ id: k.id, closedAs: closedAs(k), closedWhy: k.closedWhy || null, closedBy: k.closedBy || 'you' }));
-      same.forEach(k => A.updateTask(k.id, { closedAs: as, closedWhy: why, closedBy: 'you' }));
-      UI.toast(as === 'notneeded' ? 'Changed to not needed' : 'Changed to done', () => before.forEach(b => { if (stands(b.id)) A.updateTask(b.id, { closedAs: b.closedAs, closedWhy: b.closedWhy, closedBy: b.closedBy }); }), null, id);
+      same.forEach(k => { say(k); A.updateTask(k.id, { closedAs: as, closedWhy: why, closedBy: 'you' }); });
+      UI.toast(n > 1 ? n + ' tasks changed to ' + to : 'Changed to ' + to, () => before.forEach(b => { if (stands(b.id)) A.updateTask(b.id, { closedAs: b.closedAs, closedWhy: b.closedWhy, closedBy: b.closedBy }); }), null, id);
       return;
     }
     const all = [t, ...descendants(id).filter(k => !k.checked)], n = all.length;

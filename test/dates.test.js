@@ -50,6 +50,22 @@ eq('every other week', p('every other week'), '2026-11-10 every other week'); eq
 eq('every day starting dec 1', p('every day starting dec 1'), '2026-12-01 every day starting dec 1');
 eq('until', D.parse('every day until nov 12', { today: T }).recur.until, '2026-11-12');
 eq('for 2 weeks', D.parse('every day for 2 weeks', { today: T }).recur.until, '2026-11-24');
+// An end typed in words that depend on the day is kept as its date: the wording is read again on every later day, and an
+// end that moved along with the days would never come.
+const end = w => { const v = D.parse(w, { today: T }); return v.string + ' | ' + D.spec(v.string, { today: '2026-11-20' }).until; };
+eq('for 3 days: the end is kept as a date', end('every day for 3 days'), 'every day until 2026-11-13 | 2026-11-13');
+eq('until a weekday', end('every day until friday'), 'every day until 2026-11-13 | 2026-11-13');
+eq('until tomorrow', end('every day until tomorrow'), 'every day until 2026-11-11 | 2026-11-11');
+eq('until a day without a year', end('every day until nov 10'), 'every day until 2026-11-10 | 2026-11-10');
+eq('until a full date stays as typed', end('every mon until 2026-12-01'), 'every mon until 2026-12-01 | 2026-12-01');
+eq('a time after the end stays', D.parse('every day until fri at 9', { today: T }).string, 'every day until 2026-11-13 at 9');
+eq('a time before the end stays', D.parse('every day at 9 until fri', { today: T }).string, 'every day at 9 until 2026-11-13');
+eq('a start and a length', D.parse('every 2 weeks starting fri for 2 months', { today: T }).string, 'every 2 weeks starting fri until 2027-01-13');
+eq('two ends: the last one counts, written once', D.parse('every day for 3 days until dec 1', { today: T }).string, 'every day until 2026-12-01');
+eq('no end: the wording is untouched', D.parse('every day at 9am', { today: T }).string, 'every day at 9am');
+eq('the series is over after its end', D.next(D.spec('every day until 2026-11-13', { today: '2026-11-13' }), '2026-11-13', '2026-11-13'), null);
+eq('and not before it', D.next(D.spec('every day until 2026-11-13', { today: '2026-11-12' }), '2026-11-12', '2026-11-12'), '2026-11-13');
+eq('the end inside a task name keeps its place', D.scan('Take the medicine every day for 3 days', { today: T }).map(m => m.value.string + ' @' + m.start + '-' + m.end).join(), 'every day until 2026-11-13 @18-38');
 eq('every! 3 days', D.parse('every! 3 days', { today: T }).recur.fromCompletion, true);
 eq('毎日', p('毎日'), '2026-11-10 毎日'); eq('毎年4月10日', p('毎年4月10日'), '2027-04-10 毎年4月10日'); eq('毎週月曜', p('毎週月曜'), '2026-11-16 毎週月曜'); eq('毎月15日', p('毎月15日'), '2026-11-15 毎月15日');
 eq('not a date', p('buy milk'), null); eq('trailing text', p('tomorrow buy milk'), null); eq('no date', D.parse('no date', { today: T }), { none: true });

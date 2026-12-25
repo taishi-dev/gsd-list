@@ -1,8 +1,21 @@
 /* ===== App shell: dialogs, search, settings, keyboard, phone navigation ===== */
 /* A question that is open over the page lies above the messages (300) and below cards and menus (310): a message about
    the task closed before must never cover one of its buttons or take a tap that was meant for it. */
+/** The dimmed surround of such a question covers the messages, and a tap on it closes the question. A message that is
+    still drawn there is not part of that surround: a tap on its button presses the button (the Undo of the task closed
+    before), a tap elsewhere on it does nothing, and the question stays open with what was typed into it. */
+function toastUnder(e) {
+  if (!document.elementsFromPoint) return false;
+  for (const el of document.elementsFromPoint(e.clientX, e.clientY)) {
+    if (!el.closest || !el.closest('.toast')) continue;
+    const b = el.closest('.toast button'); if (b) b.click();
+    return true;
+  }
+  return false;
+}
+const offBox = (e, close) => { if (e.target === e.currentTarget && !toastUnder(e)) close(); };
 function ConfirmDialog({ o, close }) {
-  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><div class="dlg" role="alertdialog" aria-label=${o.title}>
+  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => offBox(e, close)}><div class="dlg" role="alertdialog" aria-label=${o.title}>
     <h2>${o.title}</h2><p>${o.text}</p>
     <div class="row"><button class="btn sec" onClick=${close}>Cancel</button>${o.alt ? html`<button class="btn sec" onClick=${() => { close(); o.alt.fn(); }}>${o.alt.label}</button>` : null}<button class=${cx('btn pri')} onClick=${() => { close(); o.onOk(); }}>${o.ok || 'OK'}</button></div></div></div>`;
 }
@@ -11,16 +24,22 @@ function ConfirmDialog({ o, close }) {
 function NotNeededDialog({ id, close, then }) {
   const t = S.tasks.get(id), edit = !!t && t.closedAs === 'notneeded' && t.checked, cur = edit ? closedWhy(t) : '';
   const c0 = CLOSE_REASONS.find(r => cur === r || cur.startsWith(r + ': ')) || '';
-  const [chip, setChip] = useState(c0), [txt, setTxt] = useState(c0 ? cur.slice(c0.length + 2) : cur), [once, setOnce] = useState(true), ref = useFocus();
+  const [chip, setChip] = useState(c0), [txt, setTxt] = useState(c0 ? cur.slice(c0.length + 2) : cur), [once, setOnce] = useState(true), [, again] = useState(0), ref = useFocus();
   useEffect(() => { if (!t) close(); }, [!t]);
   useEffect(() => () => { if (then) then(); }, []);      // the close step that opened this box gets the keyboard back when it closes
   if (!t) return null;
   const rec = !t.checked && !!nextDate(t), why = [chip, txt.trim()].filter(Boolean).join(': ');      // on its last date a repeating task closes like any other
   // what else saving does, said before he saves: open sub-tasks close with it, and a change of outcome takes along the sub-tasks that were closed with it
-  const kids = !t.checked && !(rec && once) ? descendants(id).filter(k => !k.checked).length : 0, along = t.checked && !edit ? closedWith(t).length : 0;
+  const kids = !t.checked && !(rec && once) ? descendants(id).filter(k => !k.checked).length : 0, along = t.checked && !edit ? turnedWith(t).length : 0;
   const also = kids ? 'Also closes its ' + kids + (kids === 1 ? ' open sub-task.' : ' open sub-tasks.') : along ? 'Also changes the ' + along + (along === 1 ? ' sub-task' : ' sub-tasks') + ' closed with it.' : '';
-  const submit = e => { e.preventDefault(); close(); if (!(rec && once && A.nextRound(id, 'skip', why))) A.closeTask(id, 'notneeded', why); };
-  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><form class="dlg nn-dlg" role="dialog" aria-label="Not needed" onSubmit=${submit}>
+  const submit = e => {
+    e.preventDefault();
+    // "Skip this time" was offered because the task had a next date. When that is gone at the moment of saving (the day
+    // has turned, its last date has come), nothing is saved: the box shows what saving means now, and he decides again.
+    if (rec && once && !nextDate(S.tasks.get(id))) { again(n => n + 1); UI.toast('It does not repeat after this time any more. Look again before you save.'); return; }
+    close(); if (!(rec && once && A.nextRound(id, 'skip', why))) A.closeTask(id, 'notneeded', why);
+  };
+  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => offBox(e, close)}><form class="dlg nn-dlg" role="dialog" aria-label="Not needed" onSubmit=${submit}>
     <h2>${edit ? 'Why it was not needed' : 'Not needed'}</h2>
     <p><b>${clip(plainText(titleOf(t)) || 'This task', 90)}</b>${edit ? '' : t.checked ? ' changes from done to not needed.' : rec ? ' repeats (' + t.due.string + ').' : ' leaves the list without being done. It stays under Closed, marked as not needed.'}</p>
     ${rec ? html`<div class="seg" role="group" aria-label="How long">
@@ -38,7 +57,7 @@ function FormDialog({ f, close }) {
   const [v, setV] = useState({ ...f.initial }), ref = useFocus();
   const ok = f.fields.every(x => !x.required || String(v[x.key] || '').trim());
   const submit = e => { e.preventDefault(); if (!ok) return; close(); f.onOk(v); };
-  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => { if (e.target === e.currentTarget) close(); }}><form class="dlg" onSubmit=${submit}>
+  return html`<div class="scrim" style="z-index:305" onMouseDown=${e => offBox(e, close)}><form class="dlg" onSubmit=${submit}>
     <h2>${f.title}</h2>
     ${f.fields.map((x, i) => (x.type === 'check'
       ? html`<label style="display:flex;gap:8px;align-items:center;margin:12px 0"><input id=${'f-' + x.key} type="checkbox" checked=${!!v[x.key]} onChange=${e => setV({ ...v, [x.key]: e.target.checked })}/>${x.label}</label>`
@@ -238,16 +257,17 @@ function App() {
     setPops(p => [...p, { id: uid(), rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, render: renderFn, opts: opts || {} }]);
   };
   // key: the task a message with an Undo is about. A newer message about the same task replaces the older one, so two Undo buttons for one task are never on the screen.
-  UI.toast = (msg, fn, label, key) => { const id = uid(); setToasts(t => [...(key ? t.filter(x => x.key !== key) : t).slice(-2), { id, msg, fn, label, key }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
+  UI.toast = (msg, fn, label, key) => { const id = uid(), step = ++KB.step; setToasts(t => [...(key ? t.filter(x => x.key !== key) : t).slice(-2), { id, msg, fn, label, key, step }]); setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), fn ? 7000 : 4500); };
   UI.openTask = id => setDetail(id); UI.quickAdd = d => setQa(d || {}); UI.confirm = o => setDlg(o); UI.form = f => setForm(f); UI.notNeeded = (id, then) => { nnThen.current = then || null; setNn(id); };
   UI.settings = sec => setPrefs(sec || 'general'); UI.search = () => setFind(true); UI.closeSide = () => setDrawer(false);
   const toggleSide = () => { if (isPhone()) setDrawer(d => !d); else setSideOpen(o => { ls.set('side', !o); return !o; }); };
   useEffect(() => {
     const onHash = () => { takeTaskHash(); setRoute(parseHash()); setPops([]); };
-    let gAt = 0;
+    let gAt = 0, zUndid = false;
     const onKey = e => {
       const s = live.current;
       if (e.key === 'Escape') {
+        if (e.repeat) return;                                                                // a held Esc closes one layer, not everything under it
         if (s.pops.length) setPops(p => p.slice(0, -1)); else if (s.dlg) setDlg(null); else if (s.nn) setNn(null); else if (s.form) setForm(null); else if (s.find) setFind(false);
         else if (s.qa) setQa(null); else if (s.prefs) setPrefs(null); else if (s.detail) setDetail(null); else if (s.drawer) setDrawer(false);
         return;
@@ -260,9 +280,19 @@ function App() {
         if (n && (i < 0 || i === (e.shiftKey ? 0 : n - 1))) { e.preventDefault(); els[e.shiftKey ? n - 1 : 0].focus(); }
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {   // the newest message's Undo. In a text field Ctrl+Z stays the text's own undo.
-        const b = typing || s.pops.length || s.dlg || s.nn || s.form ? null : [...document.querySelectorAll('.toast button[data-undo]')].pop();
-        if (b) { e.preventDefault(); b.click(); }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+        // Ctrl+Z presses the Undo of the newest message that has one, as long as nothing was typed since that message
+        // came: then it is still the step made last, also when a field only holds the keyboard (after a close in search).
+        // Once he has typed, Ctrl+Z is the text's own undo again, as everywhere, and no older step is taken back behind
+        // his back. Not under a card or a question that is open, and not while a choice is still fading out (its message
+        // is not there yet, and the one before it is not what he means).
+        // A held Ctrl+Z takes back one step: where its press was an Undo the repeats do nothing more (and eat no text).
+        if (e.repeat) { if (zUndid) e.preventDefault(); return; }
+        zUndid = false;
+        if (s.pops.length || s.dlg || s.nn || s.form) return;
+        if (KB.fading) { if (!typing) e.preventDefault(); return; }
+        const b = [...document.querySelectorAll('.toast button[data-undo]')].pop();
+        if (b && +b.dataset.step > KB.typed) { e.preventDefault(); zUndid = true; b.click(); }
         return;
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey || s.qa || s.find || s.prefs || s.dlg || s.form || s.nn || s.pops.length) return;
@@ -332,7 +362,7 @@ function App() {
     ${dlg ? html`<${ConfirmDialog} o=${dlg} close=${() => setDlg(null)}/>` : null}
     ${pops.map(p => html`<${PopView} key=${p.id} p=${p} close=${() => setPops(x => x.filter(y => y.id !== p.id))}/>`)}
     <div class="toastbox" role="status" aria-live="polite">${toasts.map(t => html`<div class="toast" key=${t.id}><span>${t.msg}</span>
-      ${t.fn ? html`<button data-undo=${t.label ? null : '1'} title=${t.label ? null : 'Undo (Ctrl+Z)'} aria-keyshortcuts=${t.label ? null : 'Control+Z Meta+Z'} onClick=${() => { t.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.label || 'Undo'}</button>` : null}</div>`)}</div>
+      ${t.fn ? html`<button data-undo=${t.label ? null : '1'} data-step=${t.step} title=${t.label ? null : 'Undo (Ctrl+Z)'} aria-keyshortcuts=${t.label ? null : 'Control+Z Meta+Z'} onClick=${() => { t.fn(); setToasts(x => x.filter(y => y.id !== t.id)); }}>${t.label || 'Undo'}</button>` : null}</div>`)}</div>
   </div>`;
 }
 

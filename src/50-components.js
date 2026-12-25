@@ -5,23 +5,34 @@ function toggleShut(key) { if (SHUT.has(key)) SHUT.delete(key); else SHUT.add(ke
 
 /* ---- the keyboard ---- */
 /** KB.key: the last thing he did was press a key, not use the pointer or a finger. It decides whether the keyboard
-    follows to the next task when a row leaves the list, and whether a box that opens takes the keyboard on a phone. */
-const KB = { key: false, down: new Map() };
+    follows to the next task when a row leaves the list, and whether a box that opens takes the keyboard on a phone.
+    KB.step counts what happens on the page (a message appears, he types) and KB.typed is its value at his latest
+    typing: Ctrl+Z asks them whether anything was typed since the newest message came. KB.fading counts the choices
+    that are still fading out and are not saved yet. KB.pt is where the pointer or the finger last let go. */
+const KB = { key: false, down: new Map(), step: 0, typed: 0, fading: 0, pt: null };
 /** A key that is held down repeats. In this app a repeat never acts: a held Enter presses nothing and sends nothing
-    (it only keeps adding lines in a long text), and no held key goes on into what its first press opened or moved the
-    keyboard to. Only the keys that move around (arrows, Tab, Backspace) repeat everywhere. */
+    (it only keeps adding lines in a long text), a held Esc closes one thing and not everything under it, a held shortcut
+    runs once, and no held key goes on into what its first press opened or moved the keyboard to. Typing goes on only in
+    the field the key was pressed in. Only the keys that move around or take away (arrows, Tab, Backspace) repeat everywhere. */
 document.addEventListener('keydown', e => {
   if (e.isComposing || e.keyCode === 229) return;                                          // text that is being composed is never touched
   const k = String(e.key || ''), code = e.code || k, a = document.activeElement;
   if (!/^(Shift|Control|Alt|Meta|CapsLock)$/.test(k)) KB.key = true;
   if (!e.repeat) { KB.down.set(code, a); return; }
-  if (/^(Arrow|Page|Home$|End$|Tab$|Backspace$|Delete$|Escape$|Shift$|Control$|Alt$|Meta$)/.test(k)) return;
-  const t = e.target, long = !!t && (t.tagName === 'TEXTAREA' || t.isContentEditable);
-  if ((k === 'Enter' && !long) || (KB.down.has(code) && KB.down.get(code) !== a)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  if (/^(Arrow|Page|Home$|End$|Tab$|Backspace$|Delete$|Shift$|Control$|Alt$|Meta$)/.test(k)) return;
+  const t = e.target, tag = t && t.tagName;
+  const text = !!t && (tag === 'TEXTAREA' || !!t.isContentEditable || (tag === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(t.type || '')));
+  let ok;
+  if (k === 'Escape') ok = false;
+  else if (k === 'Enter') ok = text && tag !== 'INPUT' && KB.down.get(code) === a && !e.ctrlKey && !e.metaKey && !(t.dataset && t.dataset.enter === 'send' && !e.shiftKey);   // only where Enter adds a line, in the field it was pressed in
+  else ok = (text && KB.down.get(code) === a) || (k === ' ' && (t === document.body || t === document.documentElement));   // a held Space still scrolls the page
+  if (!ok) { e.preventDefault(); e.stopImmediatePropagation(); }
 }, true);
 document.addEventListener('keyup', e => { KB.down.delete(e.code || String(e.key || '')); }, true);
 document.addEventListener('pointerdown', () => { KB.key = false; }, true);
-window.addEventListener('blur', () => KB.down.clear());
+// where the finger or the mouse really was when it let go (see askClose)
+document.addEventListener('pointerup', e => { KB.pt = { x: e.clientX, y: e.clientY, t: e.timeStamp }; }, true);
+document.addEventListener('input', () => { KB.typed = ++KB.step; }, true);
 
 function PopView({ p, close }) {
   const ref = useRef(null), [pos, setPos] = useState(null), sheet = isPhone() && !p.opts.noSheet;
@@ -29,7 +40,7 @@ function PopView({ p, close }) {
     const el = ref.current; if (!el || sheet) return;
     const W = window.innerWidth, H = window.innerHeight, w = el.offsetWidth, hh = el.offsetHeight, r = p.rect;
     let left = p.opts.align === 'right' ? r.right - w : r.left; left = Math.max(p.opts.over ? 4 : 8, Math.min(left, W - w - (p.opts.over ? 4 : 8)));
-    let top = r.bottom + 4, up = false, max = null;
+    let top = r.bottom + 4, up = false, max = null, low = false;
     if (p.opts.over) {
       // It lies on the point that was tapped (r.top): its first line is put under the finger, so a second tap on the same
       // spot always means that line. It opens downward when the whole of it fits, upward when only that fits. On a low
@@ -38,37 +49,52 @@ function PopView({ p, close }) {
       // Its height is what it needs (scrollHeight), not what the styles have already cut it to on a very low window: only
       // then is it known that it has to scroll, and that an upward card must start at its lower end.
       const box = el.firstElementChild, f = el.querySelector('button'), er = el.getBoundingClientRect(), fr = f ? f.getBoundingClientRect() : { top: er.top, height: 0 }, hh = Math.max(el.offsetHeight, el.scrollHeight);
+      const cs = box ? getComputedStyle(box) : null, padT = cs ? parseFloat(cs.paddingTop) || 0 : 0, padB = cs ? parseFloat(cs.paddingBottom) || 0 : 0;
       const half = fr.height / 2, slack = Math.max(0, half - 6), lo = 8, hi = H - 8, y = r.top;
-      const a = y - (fr.top - er.top) - half;                                              // its top edge when it opens downward
-      const b = y + half + (box ? parseFloat(getComputedStyle(box).paddingBottom) || 0 : 0);   // its bottom edge when it opens upward (the styles turn it over)
+      let a = y - (fr.top - er.top) - half;                                                // its top edge when it opens downward
+      const b = y + half + padB;                                                           // its bottom edge when it opens upward (the styles turn it over)
+      // The head (the task's name and what else the choice does) lies above the first line. Right under the top of the
+      // window there is no room for it there: it then goes below the lines (the styles do that), so that all of it can
+      // still be read before the second tap, and the card never reaches above the window.
+      low = a + slack < 0; if (low) a = y - padT - half;
       // At the very edge of the screen it may move a little, never so far that the line leaves the finger.
       const dTop = Math.max(a, Math.min(lo, a + slack)), uBot = Math.min(b, Math.max(hi, b - slack)), roomD = hi - dTop, roomU = uBot - lo;
       up = hh > roomD && (hh <= roomU || roomU > roomD);
       const room = Math.max(0, up ? roomU : roomD);
-      if (hh > room) max = room;
+      max = room;                                                                          // its own limit, always: the styles' limit must never cut it shorter than this reckoning assumes
       top = up ? uBot - Math.min(hh, room) : dTop;
+      low = low && !up;
     } else if (top + hh > H - 8) { const above = r.top - hh - 4; top = above >= 8 ? above : Math.max(8, H - hh - 8); }
-    setPos({ left, top, up, max });
+    setPos({ left, top, up, max, low });
   }, []);
-  // an upward card that has to scroll starts at its lower end, where its first line is (whatever made it scroll)
-  useLayoutEffect(() => { const el = ref.current; if (el && pos && pos.up && el.scrollHeight > el.clientHeight + 1) el.scrollTop = el.scrollHeight; }, [pos]);
+  // An upward card that has to scroll starts at its lower end, where its first line is (whatever made it scroll).
+  // How far the placing itself let it reach over the window's edge is kept for the rule below.
+  const edge = useRef(null);
+  useLayoutEffect(() => {
+    const el = ref.current; if (!el || !pos) return;
+    if (pos.up && el.scrollHeight > el.clientHeight + 1) el.scrollTop = el.scrollHeight;
+    const q = el.getBoundingClientRect(); edge.current = { above: Math.max(0, -q.top), below: Math.max(0, q.bottom - window.innerHeight) };
+  }, [pos]);
   // The close card is placed once, on the point that was tapped. When the window changes so that this is no longer true
   // (a phone is turned, a window is made narrower, or so low that the card is cut), it closes, as with Esc, instead of
-  // waiting where nobody sees it: nothing is saved. A change that leaves everything in its place does not close it (the
-  // on-screen keyboard goes down and the window only grows).
+  // waiting where nobody sees it: nothing is saved. A window that only grows leaves it where the finger is, also when
+  // the page behind it moves (the on-screen keyboard goes down under a search result): the second tap still finds its
+  // line. In a window that got lower it closes when its circle is no longer where it was.
   useEffect(() => {
     if (!p.opts.over) return;
-    const at = p.opts.at, w0 = window.innerWidth, a0 = at ? at.getBoundingClientRect() : null;
+    const at = p.opts.at, w0 = window.innerWidth, h0 = window.innerHeight, a0 = at ? at.getBoundingClientRect() : null;
     const onSize = () => {
-      const el = ref.current, r = el ? el.getBoundingClientRect() : null, a = at && at.isConnected ? at.getBoundingClientRect() : null;
-      const moved = !!at && (!a || Math.abs(a.top - a0.top) > 1 || Math.abs(a.left - a0.left) > 1);
-      if (window.innerWidth !== w0 || !r || r.top < 0 || r.bottom > window.innerHeight || moved) close();
+      const el = ref.current, r = el ? el.getBoundingClientRect() : null, e0 = edge.current || { above: 0, below: 0 }, H = window.innerHeight;
+      if (!r || window.innerWidth !== w0 || -r.top > e0.above + 1 || r.bottom - H > e0.below + 1) { close(); return; }
+      if (H >= h0) return;
+      const a = at && at.isConnected ? at.getBoundingClientRect() : null;
+      if (at && (!a || Math.abs(a.top - a0.top) > 1 || Math.abs(a.left - a0.left) > 1)) close();
     };
     window.addEventListener('resize', onSize); return () => window.removeEventListener('resize', onSize);
   }, []);
   const style = sheet ? null : { left: (pos ? pos.left : -9999) + 'px', top: (pos ? pos.top : -9999) + 'px', width: p.opts.width ? p.opts.width + 'px' : null, maxHeight: pos && pos.max != null ? pos.max + 'px' : null };
   return html`<div class=${cx('popwrap', sheet && 'sheetwrap')} onMouseDown=${e => { if (e.target === e.currentTarget) close(); }} onClick=${stop}>
-    <div ref=${ref} class=${cx('pop', sheet && 'sheet', pos && pos.up && 'up')} style=${style} role=${p.opts.over ? null : 'dialog'}>${p.render(close, p.rect)}</div></div>`;
+    <div ref=${ref} class=${cx('pop', sheet && 'sheet', pos && pos.up && 'up', pos && pos.low && 'low')} style=${style} role=${p.opts.over ? null : 'dialog'}>${p.render(close, p.rect)}</div></div>`;
 }
 
 function MI({ icon, label, right, onClick, danger, on, close }) {
@@ -108,17 +134,20 @@ function CloseChoice({ t, close, run, kb }) {
   }, []);
   if (gone) return null;
   const id = t.id, as = closedAs(t), rd = t.checked ? null : roundOf(t), rec = !!(rd && rd.next), fade = run || (fn => fn());
-  const kids = !t.checked && !rec ? descendants(id).filter(k => !k.checked).length : 0, along = closedWith(t).length;
-  // Asked again at the moment of saving: the task may have been closed on another device while the card was open or the row was fading.
+  const kids = !t.checked && !rec ? descendants(id).filter(k => !k.checked).length : 0, along = closedWith(t).length, turn = turnedWith(t).length;
+  // Asked again at the moment of saving: the task may have been closed on another device while the card was open or the row
+  // was fading, or it may have got a date or a repeat since. A choice is saved only for the task as the card showed it.
   const open = () => { const c = S.tasks.get(id); return !!c && !c.checked; };
-  const shut = (o, why) => () => fade(() => { if (open()) A.closeTask(id, o, why); home(); });   // the row has left the list by now: the keyboard moves on
+  const sig = () => { const c = S.tasks.get(id), d = (c && c.due) || {}; return c ? [!!c.checked, d.date || '', d.recurring ? d.string || '' : ''].join('|') : ''; };
+  const shut = (o, why) => () => { const s0 = sig(); fade(() => { if (open() && sig() === s0) A.closeTask(id, o, why); home(); }); };   // the row has left the list by now: the keyboard moves on
   const ask = () => UI.notNeeded(id, home);
+  const over = () => UI.toast('It does not repeat after this time any more. Nothing was saved: tap its circle again.');
   // [key, icon, label, what it does, true when it opens the Not needed box]
   const rows = t.checked ? [
     ['r', 'undo', 'Reopen', () => A.reopenTask(id, true)],
     as === 'done' ? ['n', 'notneeded', 'Change to not needed…', ask, true] : ['d', 'done', 'Change to done', () => { const c = S.tasks.get(id); if (c && c.checked) A.closeTask(id, 'done'); }],
   ] : rec ? [
-    ['d', 'done', 'Done this time', () => { if (open() && !A.nextRound(id, 'done')) A.closeTask(id, 'done'); }],
+    ['d', 'done', 'Done this time', () => { if (open() && !A.nextRound(id, 'done')) over(); }],          // its next date is gone since the card opened: closing for good is not what this line said
     ['n', 'notneeded', 'Skip this time', () => { if (open() && !A.nextRound(id, 'skip')) ask(); }],      // stopping for good is never one tap
   ] : [
     ['d', 'done', 'Done', shut('done')],
@@ -128,6 +157,7 @@ function CloseChoice({ t, close, run, kb }) {
   // what else this choice does, said before he picks
   const notes = [
     kids ? 'Also closes its ' + kids + (kids === 1 ? ' open sub-task.' : ' open sub-tasks.') : along ? 'Also reopens the ' + along + (along === 1 ? ' sub-task' : ' sub-tasks') + ' closed with it.' : '',
+    turn ? 'A change of outcome also changes ' + (turn < along ? turn + ' of them.' : along === 1 ? 'it.' : 'them.') : '',   // not the ones that got their own outcome or reason since
     rd && rd.last ? 'Its last time: it does not repeat after this.' : rd && rd.unread ? 'It repeats (' + clip(String(t.due.string), 40) + '), but the app cannot work out its next date: this closes it for good.' : '',
   ].filter(Boolean);
   const name = plainText(titleOf(t)) || 'This task';
@@ -135,8 +165,9 @@ function CloseChoice({ t, close, run, kb }) {
   // A card that scrolls inside brings the line that has the keyboard into sight. Only the card scrolls, never the page behind it.
   const show = b => {
     const p = b.closest('.pop'); if (!p || p.scrollHeight <= p.clientHeight + 1) return;
-    const q = p.getBoundingClientRect(), n = p.querySelector('.cc-h'), top = q.top + (n ? n.getBoundingClientRect().height : 0) + 2, r = b.getBoundingClientRect();   // its head stays on top while it scrolls
-    if (r.top < top) p.scrollTop -= top - r.top; else if (r.bottom > q.bottom - 2) p.scrollTop += r.bottom - (q.bottom - 2);
+    const q = p.getBoundingClientRect(), n = p.querySelector('.cc-h'), hd = n ? n.getBoundingClientRect().height : 0, low = p.classList.contains('low'), r = b.getBoundingClientRect();
+    const top = q.top + (low ? 0 : hd) + 2, bot = q.bottom - (low ? hd : 0) - 2;           // its head stays in sight while it scrolls: on top, or below the lines
+    if (r.top < top) p.scrollTop -= top - r.top; else if (r.bottom > bot) p.scrollTop += r.bottom - bot;
   };
   keys.current = e => {
     const el = ref.current; if (!el || e.isComposing || e.keyCode === 229) return;
@@ -175,29 +206,34 @@ function CloseChoice({ t, close, run, kb }) {
 /** Opens the close step on a circle, at the point that was tapped. `run` lets the row fade before the task leaves the list. */
 function askClose(e, t, run) {
   const el = e.currentTarget, r = el.getBoundingClientRect(), x = (r.left + r.right) / 2;
-  const y = e.clientY > 0 ? Math.max(r.top - 12, Math.min(e.clientY, r.bottom + 12)) : (r.top + r.bottom) / 2;          // a key press gives no pointer position
+  // At the edge of the screen a browser may report a tap at the middle of the circle instead of where the finger was:
+  // the card is laid on the finger, so that the second tap on the same spot finds its first line.
+  const pt = KB.pt, cy = e.detail > 0 && pt && e.timeStamp - pt.t < 700 && Math.abs(pt.x - e.clientX) < 30 && Math.abs(pt.y - e.clientY) < 30 ? pt.y : e.clientY;
+  const y = cy > 0 ? Math.max(r.top - 12, Math.min(cy, r.bottom + 12)) : (r.top + r.bottom) / 2;                        // a key press gives no pointer position
   // Where the keyboard goes afterwards: back to this circle; in search to the search box (on a touch screen nowhere: the on-screen keyboard stays down).
   const find = el.closest('.find'), kb = { el, id: t.id, back: find ? (isTouch() ? null : find.querySelector('input')) : el, detail: !!el.closest('.detail'), all: [...document.querySelectorAll('.chk')] };
   UI.pop({ left: x - 22, right: x - 22, top: y, bottom: y }, close => html`<${CloseChoice} t=${S.tasks.get(t.id)} close=${close} run=${run} kb=${kb}/>`, { noSheet: true, over: true, at: el });
 }
 /** Gives the keyboard its place back when a close step is over: after Esc, after a choice, after the Not needed box.
-    The circle that started the step gets it. When that circle has left the screen with its row, the same task's circle
-    gets it if the task is still shown (it moved to another day or block). Otherwise the next task's circle does (or the
-    one before), but only when he works with the keyboard: a choice made with the pointer never moves the keyboard to
-    another task. */
+    The circle that started the step gets it. When that circle has left the screen with its row and he works with the
+    keyboard, the same task's circle gets it if the task is still in sight (it moved a little), otherwise the next
+    task's circle does (or the one before). A choice made with the pointer moves nothing: not the keyboard to another
+    task, and not the list to where the task went. */
 function kbHome(kb) {
   const a = document.activeElement;
   if (a && a !== document.body && a.isConnected) return;                                   // something else has the keyboard already
   if (!kb || !kb.back || document.querySelector('.cc, .dlg')) return;                      // a card or a box is open: it settles this when it closes
   if (kb.back.isConnected) { kb.back.focus({ preventScroll: true }); return; }
-  if (kb.back !== kb.el) return;                                                            // the search has closed
+  if (kb.back !== kb.el || !KB.key) return;                                                 // the search has closed; or he works with the pointer: nothing follows the task, and the list stays where it is
+  const seen = c => { const r = c.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight; };
   const same = [...document.querySelectorAll('.chk')].find(c => c.dataset.id === kb.id && !!c.closest('.detail') === kb.detail);
-  const i = kb.all.indexOf(kb.el), next = same || (KB.key && i >= 0 ? kb.all.slice(i + 1).find(c => c.isConnected) || kb.all.slice(0, i).reverse().find(c => c.isConnected) : null);
+  const i = kb.all.indexOf(kb.el), near = i >= 0 ? kb.all.slice(i + 1).find(c => c.isConnected) || kb.all.slice(0, i).reverse().find(c => c.isConnected) : null;
+  const next = same && (seen(same) || !near) ? same : near || same;                        // the list is not thrown to another day to follow the task
   if (next) next.focus();
 }
 function useComplete(t) {
   const [going, setGoing] = useState(false);
-  const fade = fn => { setGoing(true); setTimeout(() => { fn(); setGoing(false); }, 240); };
+  const fade = fn => { setGoing(true); KB.fading++; setTimeout(() => { KB.fading--; fn(); setGoing(false); }, 240); };
   return [going, e => { if (!going) askClose(e, t, fade); }];
 }
 
@@ -300,7 +336,7 @@ function LabelPicker({ value, onChange }) {
   const toggle = name => { const nx = sel.includes(name) ? sel.filter(x => x !== name) : [...sel, name]; setSel(nx); onChange(nx); };
   const exact = f && all.some(l => l.name.toLowerCase() === f.toLowerCase().replace(/\s+/g, '_'));
   return html`<div style="min-width:240px"><input ref=${ref} id="label-find" class="pin" placeholder="Type a label" value=${q} onInput=${e => setQ(e.target.value)}
-      onKeyDown=${e => { if (e.key === 'Enter' && f && !exact) { A.addLabel(f); toggle(f.replace(/\s+/g, '_')); setQ(''); } }}/>
+      onKeyDown=${e => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter' && f && !exact) { A.addLabel(f); toggle(f.replace(/\s+/g, '_')); setQ(''); } }}/>
     <div class="menu" style="max-height:300px;overflow:auto">
       ${list.map(l => html`<${MI} key=${l.id} icon=${html`<span style=${{ color: colorOf(l.color), display: 'inline-grid' }}><${Ic} n="tag" s=${18}/></span>`} label=${l.name} on=${sel.includes(l.name)} onClick=${() => toggle(l.name)}/>`)}
       ${f && !exact ? html`<${MI} icon="plus" label=${'Create "' + f + '"'} onClick=${() => { A.addLabel(f); toggle(f.replace(/\s+/g, '_')); setQ(''); }}/>` : null}
