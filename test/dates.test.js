@@ -81,6 +81,44 @@ eq('the same with the words the other way round', rounds('every day until friday
 eq('a start this week leaves the weekday where it is', rounds('every day starting thursday until friday'), 'every day starting thursday until 2026-11-13 | 11-12 11-13');
 eq('an end typed as a full date before the start stays as typed', rounds('every day until 2026-11-05 starting monday'), 'every day until 2026-11-05 starting monday | 11-16');
 eq('such a wording reads the same in the middle of the series', D.spec('every day starting monday until 2026-11-20', { today: '2026-11-18' }).until, '2026-11-20');
+eq('a start that has passed, typed with its year: the length counts from that start', rounds('every day starting 2026-11-08 for 5 days'), 'every day starting 2026-11-08 until 2026-11-12 | 11-10 11-11 11-12');
+eq('every year for 2 years is twice', rounds('every year for 2 years'), 'every year until 2028-11-09 | 11-10 11-10');
+eq('an end on the first date stays on it', rounds('every day starting friday until friday'), 'every day starting friday until 2026-11-13 | 11-13');
+eq('of two ends the one typed last counts, also a length after a date', rounds('every day until dec 1 for 3 days'), 'every day until 2026-11-12 | 11-10 11-11 11-12');
+eq('a start two weeks ahead and an end on a weekday: the weekday after that start', rounds('every day starting nov 23 until friday'), 'every day starting nov 23 until 2026-11-27 | 11-23 11-24 11-25 11-26 11-27');
+// Months and years on a monthly or yearly rule count the months, on every day of typing: the 31st becomes the 28th and the
+// first Monday moves, and neither may add a round.
+const roundsOn = (w, today) => { const v = D.parse(w, { today }); let d = v.date, k = 1; for (let g = 0; g < 60; g++) { const nx = D.next(D.spec(v.string, { today: d }), d, d); if (!nx) return k; k++; d = nx; } return 99; };
+for (const [rule, per] of [['every month', 1], ['every 2 months', 2], ['every 31st', 1], ['every last day', 1], ['every first monday', 1], ['every last friday', 1], ['every year', 12], ['毎月', 1]])
+  for (const [len, mo] of [['for 1 month', 1], ['for 2 months', 2], ['for 1 year', 12], ['for 2 years', 24]]) {
+    const off = []; for (let d = '2027-01-01'; d <= '2028-12-31'; d = D.add(d, 1)) { const k = roundsOn(rule + ' ' + len, d); if (k !== Math.ceil(mo / per)) off.push(d + ':' + k); }
+    eq(rule + ' ' + len + ' is ' + Math.ceil(mo / per) + ' times on every day of typing', off.slice(0, 3), []);
+  }
+eq('typed on the 31st: every month for 2 months is twice', (v => v.string + ' | ' + roundsOn('every month for 2 months', '2027-01-31'))(D.parse('every month for 2 months', { today: '2027-01-31' })), 'every month until 2027-03-27 | 2');
+eq('the end is never later than the same day that much later', D.parse('every last friday for 2 months', { today: T }).recur.until, '2027-01-26');
+eq('a length in days on a monthly rule is a span of days as before', D.parse('every 15th for 40 days', { today: T }).recur.until, '2026-12-24');
+eq('and months on a daily rule too', D.parse('every day for 1 month', { today: '2027-01-31' }).recur.until, '2027-02-27');
+// A wording that was kept with an end in words (from before ends were written out as dates, or written by a session) is
+// read as it stands on later days: its start may read as next year's by then, and the end must not follow it there.
+const kept = (str, today, due) => { const sp = D.spec(str, { today }); return sp.until + ' ' + D.next(sp, due, today); };
+eq('a kept end without a year, with a start: on its last day', kept('every day starting dec 1 until dec 31', '2026-12-31', '2026-12-31'), '2026-12-31 null');
+eq('and a week before it', kept('every day starting dec 1 until dec 31', '2026-12-25', '2026-12-25'), '2026-12-31 2026-12-26');
+eq('a kept weekly rule read after its last date and before its end', kept('every mon until dec 31', '2026-12-29', '2026-12-28'), '2026-12-31 null');
+eq('a kept monthly rule likewise', kept('every 15th until dec 31', '2026-12-16', '2026-12-15'), '2026-12-31 null');
+eq('a kept Japanese rule likewise', kept('毎週月曜 until dec 31', '2026-12-29', '2026-12-28'), '2026-12-31 null');
+eq('a kept weekday end with a start is not moved a week on', kept('every day starting monday until friday', '2026-11-18', '2026-11-18'), '2026-11-20 2026-11-19');
+// A kept length ("for 3 days") reads as it always did, counted from the start that stood before it or from the day of
+// reading: the rules for a typed length (the days it names, the first date of the series, months counted) are for typing.
+eq('a kept length counts from the day of reading, as it always did', kept('every day for 3 days', '2026-11-10', '2026-11-10'), '2026-11-13 2026-11-11');
+eq('a kept length of one period does not end the series on the day it is read', kept('every day for 1 day', '2026-11-10', '2026-11-10') + ' | ' + kept('every week for 1 week', '2026-11-10', '2026-11-10') + ' | ' + kept('every month for 1 month', '2026-11-10', '2026-11-10') + ' | ' + kept('every year for 1 year', '2026-11-10', '2026-11-10'),
+  '2026-11-11 2026-11-11 | 2026-11-17 2026-11-17 | 2026-12-10 2026-12-10 | 2027-11-10 2027-11-10');
+eq('a kept month length on a monthly rule is not counted in times', kept('every first monday for 1 month', '2026-12-07', '2026-12-07') + ' | ' + kept('every month for 2 months', '2027-01-31', '2027-01-31') + ' | ' + kept('毎月15日 for 2 months', '2026-11-15', '2026-11-15'),
+  '2027-01-07 2027-01-04 | 2027-03-31 2027-02-28 | 2027-01-15 2026-12-15');
+eq('a kept length counts from the start only when the start stands before it', kept('every day starting dec 1 for 5 days', '2026-11-28', '2026-12-01') + ' | ' + kept('every day for 5 days starting dec 1', '2026-11-28', '2026-12-01'), '2026-12-06 2026-12-02 | 2026-12-03 2026-12-02');
+eq('of a kept length and a kept end the one that stands last counts', kept('every day for 3 days until dec 31', '2026-11-10', '2026-11-10') + ' | ' + kept('every day until dec 31 for 3 days', '2026-11-10', '2026-11-10'), '2026-12-31 2026-11-11 | 2026-11-13 2026-11-11');
+eq('the same wordings typed keep the typed rules', D.parse('every day for 3 days', { today: '2026-11-10' }).string + ' | ' + D.parse('every first monday for 1 month', { today: '2026-11-10' }).string + ' | ' + D.parse('every day for 5 days starting dec 1', { today: '2026-11-10' }).string,
+  'every day until 2026-11-12 | every first monday until 2027-01-03 | every day until 2026-12-05 starting dec 1');
+eq('the same wording typed today is still moved after its start', D.parse('every day starting dec 1 until nov 30', { today: T }).recur.until, '2027-11-30');
 eq('every! 3 days', D.parse('every! 3 days', { today: T }).recur.fromCompletion, true);
 eq('毎日', p('毎日'), '2026-11-10 毎日'); eq('毎年4月10日', p('毎年4月10日'), '2027-04-10 毎年4月10日'); eq('毎週月曜', p('毎週月曜'), '2026-11-16 毎週月曜'); eq('毎月15日', p('毎月15日'), '2026-11-15 毎月15日');
 eq('not a date', p('buy milk'), null); eq('trailing text', p('tomorrow buy milk'), null); eq('no date', D.parse('no date', { today: T }), { none: true });

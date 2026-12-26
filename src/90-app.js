@@ -25,7 +25,7 @@ function NotNeededDialog({ id, close, then }) {
   const t = S.tasks.get(id), edit = !!t && t.closedAs === 'notneeded' && t.checked, cur = edit ? closedWhy(t) : '';
   const c0 = CLOSE_REASONS.find(r => cur === r || cur.startsWith(r + ': ')) || '';
   const [chip, setChip] = useState(c0), [txt, setTxt] = useState(c0 ? cur.slice(c0.length + 2) : cur), [once, setOnce] = useState(true), [, again] = useState(0), ref = useFocus();
-  useEffect(() => { if (!t) close(); }, [!t]);
+  useEffect(() => { if (!t) { close(); UI.toast('This task was deleted elsewhere while this box was open. Nothing was saved.'); } }, [!t]);
   useEffect(() => () => { if (then) then(); }, []);      // the close step that opened this box gets the keyboard back when it closes
   if (!t) return null;
   const rec = !t.checked && !!nextDate(t), why = [chip, txt.trim()].filter(Boolean).join(': ');      // on its last date a repeating task closes like any other
@@ -82,7 +82,7 @@ function SearchModal({ close }) {
     navs.filter(n => hit(n[0])).forEach(([l, v, ic]) => items.push({ icon: html`<${Ic} n=${ic} s=${18}/>`, label: 'Go to ' + l, fn: () => go(v) }));
     I.projects.filter(p => hit(p.name)).forEach(p => items.push({ icon: html`<${Hash} color=${p.color} s=${18}/>`, label: p.name, right: 'Project', fn: () => go('project', p.id) }));
     labelList().filter(l => hit(l.name)).forEach(l => items.push({ icon: html`<${Ic} n="tag" s=${18}/>`, label: l.name, right: 'Label', fn: () => go('label', l.id) }));
-    const all = [...S.tasks.values()], seen = new Set(), add = t => { if (seen.has(t.id) || seen.size >= 40) return; seen.add(t.id); items.push({ icon: html`<${Chk} t=${t} onClick=${e => askClose(e, t)}/>`, label: titleOf(t), right: projName(t.projectId), done: t.checked, fn: () => UI.openTask(t.id) }); };
+    const all = [...S.tasks.values()], seen = new Set(), add = t => { if (seen.has(t.id) || seen.size >= 40) return; seen.add(t.id); items.push({ icon: html`<${Chk} t=${t} onClick=${e => { if (!kinGoing(t)) askClose(e, t); }}/>`, label: titleOf(t), right: projName(t.projectId), done: t.checked, fn: () => UI.openTask(t.id) }); };
     all.filter(t => !t.checked && hit(t.content)).forEach(add);
     all.filter(t => !t.checked && hit((t.content || '') + ' ' + (t.description || '') + ' ' + (t.labels || []).join(' ') + ' ' + (t.comments || []).map(c => c.content).join(' '))).forEach(add);
     all.filter(t => t.checked && hit(t.content)).forEach(add);
@@ -133,6 +133,55 @@ function AuthScreen() {
   return html`<div class="auth"><div class="auth-card"><div class="auth-logo"><${Logo}/><span>GSD list</span></div>${body}</div></div>`;
 }
 const standaloneMode = () => { try { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch (e) { return false; } };
+/* The version this page was built as. The standalone app carries it in its page (tools/build.py writes it); the Claude page has none. */
+const APP_VERSION = (() => { const m = document.querySelector('meta[name="gsd-version"]'), v = m && m.getAttribute('content'); return v && /^[0-9a-f]{6,40}$/.test(v) ? v : ''; })();
+// busy: a check is running. ready: a newer version is on this device and starts with the next start of the app. wait: the
+// time limit of the running check. n: counts the checks and their ends, so that a late answer to an ended check does
+// nothing. at: when "ready" was said (the restart button takes no tap in its first second, see AccountSettings).
+const UPD = { busy: false, ready: false, wait: 0, n: 0, at: 0 };
+const updEnd = msg => { clearTimeout(UPD.wait); UPD.wait = 0; UPD.busy = false; UPD.n++; if (msg) UI.toast(msg, null, null, 'version'); emit(); };
+/** A newer version is on this device. The app never restarts by itself, also not when he asked for the newer version:
+    a restart takes whatever is being typed with it. It says so and offers the restart, here and in the settings. */
+const updReady = () => { UPD.ready = true; UPD.at = performance.now(); setTimeout(emit, 1050); updEnd(); UI.toast('A new version of GSD list is ready.', () => location.reload(), 'Reload', 'version'); };
+/** Looks for a newer version of the app and fetches it. The app does the same by itself each time it opens; this is for
+    "do I have the newest one?". Every check ends with a message and a free button: its time limit runs from his tap, so
+    a connection that takes a request and never answers ends there too. */
+function checkVersion() {
+  if (UPD.busy) return;
+  const my = ++UPD.n, mine = () => UPD.busy && UPD.n === my, sw = 'serviceWorker' in navigator ? navigator.serviceWorker : null;
+  const NOT_YET = 'The newer version is not ready yet. Close GSD list and open it again in a minute.', NO_CHECK = 'The version could not be checked. This needs a connection.';
+  let newer = false;                                                            // this check has read that a newer version is out
+  UPD.busy = true;
+  UPD.wait = setTimeout(() => { if (mine()) updEnd(newer ? NOT_YET : NO_CHECK); }, window.__YK_UPD_WAIT__ > 0 ? window.__YK_UPD_WAIT__ : 45000);
+  emit();
+  fetch('sw.js', { cache: 'no-store' }).then(r => r.ok ? r.text() : Promise.reject(new Error('status ' + r.status))).then(t => {
+    if (!mine()) return;                                                        // the time was up: a late answer says nothing
+    const m = /VERSION = '([0-9a-f]{6,40})'/.exec(t), v = m && m[1];
+    if (!v) throw new Error('no version');
+    if (v === APP_VERSION) { UPD.ready = false; updEnd('This is the newest version of GSD list.'); return; }
+    newer = true;
+    // The browser fetches the newer version (or goes on with a fetch that is under way).
+    return (sw ? sw.getRegistration() : Promise.resolve(null)).then(reg => reg ? reg.update().then(() => reg) : null).then(reg => {
+      if (!mine()) return;                                                      // ended meanwhile: the newer version took over (the listener at the start said so), or the time was up
+      const w = reg && (reg.installing || reg.waiting);
+      if (w) {
+        UI.toast('A newer version is loading.', null, null, 'version');
+        // Its fetch can fail (a file did not arrive). The listener belongs to this check alone: a worker also ends as
+        // "redundant" when a later version replaces it, long after this check.
+        w.addEventListener('statechange', () => { if (w.state === 'redundant' && mine()) updEnd('The newer version could not be loaded. Try again in a minute.'); });
+        return;
+      }
+      // Nothing is being fetched. The newer version is on the device when nothing keeps an older copy here (a restart
+      // reads the page from the server), or when its files are here completely: its cache holds the page. The cache's
+      // name alone tells nothing: a cache is there, empty, from the first moment of a fetch and stays after a failed
+      // one. Otherwise the browser was handed the older version file once more (right after a release two servers can
+      // disagree for a moment), and nothing newer is here yet.
+      if (!reg) { updReady(); return; }
+      const name = 'gsd-list-' + v;
+      return caches.has(name).then(has => has ? caches.open(name).then(c => c.match('index.html')) : null).then(hit => { if (mine()) { if (hit) updReady(); else updEnd(NOT_YET); } });
+    });
+  }).catch(() => { if (mine()) updEnd(NO_CHECK); });
+}
 function AccountSettings() {
   const n = GSD.status(), file = useRef(null), p = n.pending;
   const line = !n.online ? 'You are offline. ' + (p ? p + (p === 1 ? ' change is' : ' changes are') + ' kept on this device and will be sent when you are back online.' : 'You see the tasks saved on this device.')
@@ -158,6 +207,13 @@ function AccountSettings() {
     <p>A backup file holds every task, project, label and setting. Loading one adds or replaces items with the same id and never deletes anything.</p>
     <div class="row"><button class="btn sec" onClick=${save}>Save a backup file</button><button class="btn sec" onClick=${() => file.current && file.current.click()}>Load a backup file</button>
       <input ref=${file} type="file" accept="application/json,.json" style="display:none" aria-label="Backup file" onChange=${load}/></div>
+    ${APP_VERSION ? html`<h3>Version</h3>
+      <p id="set-version">This device runs version <b>${APP_VERSION}</b>. ${UPD.ready ? 'A newer one is ready: it starts when GSD list is restarted.' : 'GSD list looks for a newer one each time it opens.'}</p>
+      <div class="row">${UPD.ready
+        // The restart button comes where the check button was. In its first second it takes no tap: a second tap that
+        // was meant for "Check for a new version" must not restart the app.
+        ? html`<button key="restart" class="btn pri" disabled=${performance.now() - UPD.at < 1000} onClick=${() => { if (performance.now() - UPD.at >= 1000) location.reload(); }}>Restart GSD list</button>`
+        : html`<button key="check" class="btn sec" disabled=${UPD.busy} onClick=${checkVersion}>${UPD.busy ? html`<span class="spin"></span>` : null}Check for a new version</button>`}</div>` : null}
     ${standaloneMode() ? null : html`<h3>Install on this device</h3>
       <p>Android (Chrome): open the browser menu and choose "Add to Home screen" or "Install app". Computer (Chrome or Edge): use the install icon at the right end of the address bar. iPhone and iPad (Safari): Share, then "Add to Home Screen".</p>
       ${S.install ? html`<div class="row"><button class="btn pri" onClick=${installApp}>Install GSD list</button></div>` : null}`}`;
@@ -297,7 +353,7 @@ function App() {
         zUndid = false;
         const b = s.pops.length || s.dlg || s.nn || s.form || KB.fading ? null : [...document.querySelectorAll('.toast button[data-undo]')].pop();
         if (b && +b.dataset.step > KB.typed) { e.preventDefault(); zUndid = true; b.click(); }
-        else if (!typing) e.preventDefault();
+        else if (!isText(el)) e.preventDefault();                                           // a select or a checkbox that holds the keyboard is no text field either
         return;
       }
       if (typing || e.metaKey || e.ctrlKey || e.altKey || s.qa || s.find || s.prefs || s.dlg || s.form || s.nn || s.pops.length) return;
@@ -389,7 +445,7 @@ if (GSD) {
   if ('serviceWorker' in navigator && /^https:$|^http:$/.test(location.protocol) && window.GSD_CONFIG && window.GSD_CONFIG.sw !== false) {
     const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').catch(() => {});
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) UI.toast('A new version of GSD list is ready.', () => location.reload(), 'Reload'); });
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had || UPD.busy) updReady(); });   // a newer version has taken over: said once, with the restart on offer
   }
 } else startStore();
 render(html`<${App}/>`, document.getElementById('root'));

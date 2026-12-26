@@ -61,6 +61,7 @@ html = """<!doctype html>
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
 <meta name="description" content="GSD list: a private to-do list with an Eisenhower matrix.">
+<meta name="gsd-version" content="__GSD_VERSION__">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'%s; manifest-src 'self'; worker-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -98,5 +99,9 @@ files = sorted(os.path.relpath(os.path.join(d, f), site).replace(os.sep, '/') fo
 h = hashlib.sha256()
 for f in files: h.update(f.encode()); h.update(open(os.path.join(site, f), 'rb').read())
 version = h.hexdigest()[:12]
+# The page says which version it is (Settings shows it). The stamp is written after the version is worked out, so the
+# version depends on the content alone.
+stamped = out['index.html'].replace('__GSD_VERSION__', version); assert stamped != out['index.html']
+open(os.path.join(site, 'index.html'), 'w', encoding='utf-8').write(stamped)
 open(os.path.join(site, 'sw.js'), 'w', encoding='utf-8').write(rd('web/sw.template.js').replace('__VERSION__', version).replace('__FILES__', json.dumps(files)))
 print('standalone app', sum(os.path.getsize(os.path.join(site, f)) for f in files), 'bytes in', len(files), 'files, version', version, '(connected)' if cfg.get('url') else '(no database set)')

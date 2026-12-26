@@ -1800,6 +1800,417 @@ const only = process.argv[2] || 'all';
       check('no page errors (keys, fourth round)', errs.length === 0, errs.slice(0, 6).join('\n     '));
       await ctx.close();
     }
+    // ---- G. What the fifth independent check found. History: a sub-task's own change that was undone, a later note that
+    //      begins like a closing line, and words that were written without any line. Keys: suggestions put away with Esc
+    //      come back when the text changes, Ctrl+Z on a select or a checkbox, and keys typed right behind the key that
+    //      opens a box. The card: nothing can be tapped beside its head, a message over the circle does not move the list,
+    //      and a task closed, reopened or deleted elsewhere says so.
+    {
+      const { ctx, page, errs } = await open(browser, { viewport: { width: 1280, height: 800 } });
+      await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(250);
+      const T = c => page.evaluate(x => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return t ? JSON.parse(JSON.stringify(t)) : null; }, c);
+      const idOf = c => page.evaluate(x => [...window.__yk.S.tasks.values()].find(v => v.content === x).id, c);
+      const hist = c => page.evaluate(x => { const k = window.__yk, t = [...k.S.tasks.values()].find(v => v.content === x); return k.timelineOf(t).map(e => (e.by || '-') + ': ' + e.text); }, c);
+      const clock = v => page.evaluate(x => { window.__YK_NOW__ = x; }, v);
+      const act = (fn, ...a) => page.evaluate(([fn, a]) => window.__yk.A[fn](...a), [fn, a]).then(() => page.waitForTimeout(120));
+      // what a Claude session does from outside: it writes fields, and only the lines it names
+      const raw = async (c, f) => { await page.evaluate(([x, f]) => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return window.__YK_DB__.doc('tasks/' + t.id).update(f); }, [c, f]); await page.waitForTimeout(150); };
+      const quiet = () => page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+      const undo = async () => { await page.locator('.toast button[data-undo]').last().click(); await page.waitForTimeout(150); };
+      const brief = t => t && [t.checked ? (t.closedAs || 'closed') : 'open', t.closedWhy || ''].join('/');
+      const texts = async c => Object.values((await T(c)).log || {}).map(e => e.by + ': ' + e.text);
+      // what the card of a closed task says about its sub-tasks (read in the Closed view, then put away), and one of its lines taken
+      const circle = async c => { const k = page.locator('.task', { hasText: c }).first().locator('.chk'); await k.scrollIntoViewIfNeeded(); await k.click(); await page.waitForSelector('.cc'); await page.waitForTimeout(100); };
+      const cardNotes = async c => { await circle(c); const n = (await page.locator('.cc-note > div').allInnerTexts()).join(' / '); await page.keyboard.press('Escape'); await page.waitForSelector('.cc', { state: 'detached' }); await page.waitForTimeout(100); return n; };
+      const change = async (c, line) => { await circle(c); await page.locator('.cc .mi', { hasText: line }).click(); await page.waitForTimeout(250); return (await page.locator('.toast').last().innerText()).replace(/\s*Undo\s*$/, '').trim(); };
+      const PAR = 'Plan the garden party', K1 = 'Order the tent', K2 = 'Send the invitations', K3 = 'Borrow the tables';
+      await page.evaluate(([p, ...ks]) => { const k = window.__yk, id = k.A.addTask({ content: p }); for (const c of ks) k.A.addTask({ content: c, parentId: id }); }, [PAR, K1, K2, K3]); await page.waitForTimeout(150);
+      const ALL = 'Also reopens the 3 sub-tasks closed with it. / A change of outcome also changes them.', TWO = 'Also reopens the 3 sub-tasks closed with it. / A change of outcome also changes 2 of them.', WHY = 'Plan changed: trip cancelled';
+      let h, v, n;
+      await clock('2026-11-10T19:00:00+09:00'); await act('closeTask', await idOf(PAR), 'notneeded', WHY); await quiet();
+      await page.evaluate(() => { location.hash = '#completed'; }); await page.waitForSelector('.closed-f'); await page.waitForTimeout(200);
+      // 1. A sub-task changed on its own is its own matter. When that change is undone it follows its parent again.
+      await clock('2026-11-10T19:01:00+09:00'); await act('closeTask', await idOf(K1), 'done'); const own1 = await cardNotes(PAR);
+      await clock('2026-11-10T19:01:20+09:00'); await undo(); await quiet(); h = await hist(K1); n = await cardNotes(PAR);
+      check('a sub-task changed on its own and that change undone: the history says so, and the parent\'s card counts the sub-task in again',
+        own1 === TWO && n === ALL && h.slice(-3).join(' | ') === 'you: Not needed: ' + WHY + ' | you: Changed to done | you: Change undone' && brief(await T(K1)) === 'notneeded/' + WHY, own1 + ' :: ' + n + ' :: ' + h.slice(-4).join(' | '));
+      await clock('2026-11-10T19:02:00+09:00'); const m1 = await change(PAR, 'Change to done'); v = [await T(PAR), await T(K1), await T(K2), await T(K3)].map(brief);
+      check('"Change to done" on the parent then takes that sub-task along with the others', m1 === '4 tasks changed to done' && v.join(' | ') === 'done/ | done/ | done/ | done/', m1 + ' :: ' + v.join(' | '));
+      await clock('2026-11-10T19:02:20+09:00'); await undo(); await quiet(); v = [await T(PAR), await T(K1), await T(K2), await T(K3)].map(brief); n = await cardNotes(PAR); h = await hist(K2);
+      check('Undo of the parent\'s change puts all four back, and they still follow the parent', v.every(x => x === 'notneeded/' + WHY) && n === ALL && h.slice(-2).join(' | ') === 'you: Changed to done | you: Change undone', v.join(' | ') + ' :: ' + n + ' :: ' + h.slice(-3).join(' | '));
+      await clock('2026-11-10T19:04:00+09:00'); await act('closeTask', await idOf(K2), 'notneeded', 'Someone else did it: Ken'); const own2 = await cardNotes(PAR);
+      await clock('2026-11-10T19:04:20+09:00'); await undo(); await quiet(); n = await cardNotes(PAR); h = await hist(K2);
+      check('the same for a sub-task whose reason alone was changed and put back', own2 === TWO && n === ALL && h.slice(-2).join(' | ') === 'you: Reason: Someone else did it: Ken | you: Change undone' && brief(await T(K2)) === 'notneeded/' + WHY, own2 + ' :: ' + n + ' :: ' + h.slice(-3).join(' | '));
+      await clock('2026-11-10T19:05:00+09:00'); await act('closeTask', await idOf(K3), 'notneeded', 'Too late'); await quiet();
+      await clock('2026-11-10T19:06:00+09:00'); await act('closeTask', await idOf(K3), 'notneeded', 'Solved itself'); await clock('2026-11-10T19:06:20+09:00'); await undo(); await quiet(); n = await cardNotes(PAR);
+      check('a sub-task changed twice on its own, with only the second change undone, stays its own matter', n === TWO && brief(await T(K3)) === 'notneeded/Too late', n + ' :: ' + brief(await T(K3)));
+      // 2. What happened before the close that the family shares now does not count: reopened and closed again together, all follow.
+      await clock('2026-11-10T19:08:00+09:00'); await act('reopenTask', await idOf(PAR), true); await quiet();
+      await clock('2026-11-10T19:09:00+09:00'); await act('closeTask', await idOf(PAR), 'notneeded', 'Plan changed: no move this year'); await quiet(); n = await cardNotes(PAR);
+      check('a sub-task that was its own matter, reopened and closed again together with its parent, follows the parent again', n === ALL && (await T(K3)).closedWhy === 'Plan changed: no move this year', n + ' :: ' + brief(await T(K3)));
+      // 3. A session rewrites one sub-task's reason through the fields alone (no line). Another reason is no sign of an own
+      //    change (a session closes each sub-task in its own words): the sub-task follows its parent, and its words, which
+      //    no line holds, are written down before the change replaces them.
+      await raw(K1, { closedWhy: 'Ken already booked it', closedBy: 'claude' }); n = await cardNotes(PAR);
+      await clock('2026-11-10T19:10:00+09:00'); const m2 = await change(PAR, 'Change to done'); v = [await T(PAR), await T(K1), await T(K2), await T(K3)].map(brief); h = await hist(K1);
+      check('a sub-task whose reason a Claude session rewrote without a line in the history follows its parent, and its words are written down before the change replaces them',
+        n === ALL && m2 === '4 tasks changed to done' && v.join(' | ') === 'done/ | done/ | done/ | done/' && h.slice(-2).join(' | ') === 'app: Before this change: Not needed: Ken already booked it | you: Changed to done' && (await texts(K2)).every(x => !/Before this change/.test(x)), n + ' :: ' + m2 + ' :: ' + v.join(' | ') + ' :: ' + h.slice(-3).join(' | '));
+      await clock('2026-11-10T19:10:20+09:00'); await undo(); await quiet(); n = await cardNotes(PAR); v = [await T(PAR), await T(K1), await T(K2), await T(K3)].map(brief);
+      check('Undo gives that sub-task its own words back, and it still follows its parent', n === ALL && v.join(' | ') === 'notneeded/Plan changed: no move this year | notneeded/Ken already booked it | notneeded/Plan changed: no move this year | notneeded/Plan changed: no move this year', n + ' :: ' + v.join(' | '));
+      await clock('2026-11-10T19:11:00+09:00'); const m2b = await change(PAR, 'Change to done'); const twice = (await texts(K1)).filter(x => /Before this change/.test(x));
+      await clock('2026-11-10T19:11:20+09:00'); await undo(); await quiet();
+      check('words that the history holds already are not written down a second time', m2b === '4 tasks changed to done' && twice.join() === 'app: Before this change: Not needed: Ken already booked it' && brief(await T(K1)) === 'notneeded/Ken already booked it', m2b + ' :: ' + twice.join(' | ') + ' :: ' + brief(await T(K1)));
+      // 4. A family that a session closed together, each with the same result and a line in other words: the sub-tasks follow,
+      //    and the result that no line holds is written down before the change replaces it.
+      const P2 = 'Plan the class trip', Q1 = 'Ask for the bus prices', Q2 = 'Collect the forms', C2 = '2026-11-10T10:15:00.000Z';
+      await page.evaluate(([p, a, b]) => { const k = window.__yk, id = k.A.addTask({ content: p }); k.A.addTask({ content: a, parentId: id }); k.A.addTask({ content: b, parentId: id }); }, [P2, Q1, Q2]); await page.waitForTimeout(150);
+      for (const c of [P2, Q1, Q2]) await raw(c, { checked: true, completedAt: C2, closedAs: 'done', closedWhy: 'Sent it by post', closedBy: 'claude', log: { s1: { at: C2, by: 'claude', text: 'Done: mailed everything on Monday' } } });
+      n = await cardNotes(P2); await clock('2026-11-10T19:20:00+09:00');
+      await page.evaluate(i => window.__yk.UI.notNeeded(i), await idOf(P2)); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150);
+      const also = (await page.locator('.nn-dlg .nn-also').allInnerTexts()).join(''); await page.locator('.nn-dlg button[type=submit]').click(); await page.waitForTimeout(250);
+      v = [await T(P2), await T(Q1), await T(Q2)].map(brief); const kept = []; for (const c of [P2, Q1, Q2]) kept.push((await texts(c)).filter(x => /Before this change/.test(x)).join());
+      check('sub-tasks that a session closed with their parent, with the same result and a line in other words, follow the parent; the result that no line held is written down first',
+        n === 'Also reopens the 2 sub-tasks closed with it. / A change of outcome also changes them.' && also === 'Also changes the 2 sub-tasks closed with it.' && v.join(' | ') === 'notneeded/ | notneeded/ | notneeded/' && kept.every(x => x === 'app: Before this change: Completed: Sent it by post'), n + ' :: ' + also + ' :: ' + v.join(' | ') + ' :: ' + kept.join(' | '));
+      await quiet();
+      // 4b. A family that a session closed together, each sub-task with its own reason and a closing line in other words
+      //     (what the data notes tell a session to do): the sub-tasks follow their parent, also after the parent's own
+      //     reason was reworded, and each keeps its own words in its history.
+      const P3 = 'Plan the school fair', R1 = 'Book the hall', R2 = 'Print the posters', R3 = 'Find two helpers', C3 = '2026-11-10T10:30:00.000Z';
+      await page.evaluate(([p, ...ks]) => { const k = window.__yk, id = k.A.addTask({ content: p }); for (const c of ks) k.A.addTask({ content: c, parentId: id }); }, [P3, R1, R2, R3]); await page.waitForTimeout(150);
+      await raw(P3, { checked: true, completedAt: C3, closedAs: 'notneeded', closedWhy: 'The fair is cancelled', closedBy: 'claude', log: { s1: { at: C3, by: 'claude', text: 'Closed: the school called it off' } } });
+      for (const [c, w] of [[R1, 'No hall needed'], [R2, 'Nothing to announce'], [R3, 'Added to the January list instead']]) await raw(c, { checked: true, completedAt: C3, closedAs: 'notneeded', closedWhy: w, closedBy: 'claude', log: { s1: { at: C3, by: 'claude', text: 'Not needed any more, see the chat of 10 Nov' } } });
+      const fam0 = await cardNotes(P3);
+      await clock('2026-11-10T19:21:00+09:00'); await act('closeTask', await idOf(P3), 'notneeded', 'Moved to spring'); await quiet(); const fam1 = await cardNotes(P3);
+      await clock('2026-11-10T19:22:00+09:00'); const m3 = await change(P3, 'Change to done'); v = [await T(P3), await T(R1), await T(R2), await T(R3)].map(brief);
+      const own3 = []; for (const c of [R1, R2, R3]) own3.push((await texts(c)).filter(x => /Before this change/.test(x)).join());
+      check('sub-tasks that a session closed with their parent, each in its own words, follow the parent, also after the parent\'s reason was reworded; each keeps its own words in its history',
+        fam0 === ALL && fam1 === ALL && m3 === '4 tasks changed to done' && v.join(' | ') === 'done/ | done/ | done/ | done/' && own3.join(' | ') === 'app: Before this change: Not needed: No hall needed | app: Before this change: Not needed: Nothing to announce | app: Before this change: Not needed: Added to the January list instead',
+        fam0 + ' :: ' + fam1 + ' :: ' + m3 + ' :: ' + v.join(' | ') + ' :: ' + own3.join(' | '));
+      await quiet();
+      const W = 'Water the plants', D = 'Clean the desk', TOP = 'Top up the transit card', CARD = 'Buy a birthday card', PHONE = 'Pay the phone bill', DENT = 'Call the dentist to move the appointment', BANK = 'Ask the bank about the wire limit';
+      await raw(W, { checked: true, completedAt: '2026-11-10T09:00:00.000Z', closedAs: 'notneeded', closedWhy: 'The neighbour does it now', closedBy: 'claude', log: { s1: { at: '2026-11-10T09:00:00.000Z', by: 'claude', text: 'Not needed: handed over' } } });
+      await clock('2026-11-10T19:25:00+09:00'); await act('closeTask', await idOf(W), 'notneeded', 'Too late'); h = await hist(W);
+      check('a reason that no line of the history holds is written down before "Change the reason…" replaces it', h.slice(-3).join(' | ') === 'claude: Not needed: handed over | app: Before this change: Not needed: The neighbour does it now | you: Reason: Too late', h.slice(-4).join(' | '));
+      await quiet();
+      // 4c. The words are kept also when the closing line that is stored in the same step cannot hold them (the result was
+      //     edited since the close, so only the outcome of the close is known), and a short reason that some other line
+      //     happens to contain ("Added" is in every history) is not taken for known.
+      const SHOE = 'Take the shoes to the repair shop', LAMP = 'Replace the hallway lamp', MILK = 'Buy oat milk', KEYS = 'Copy the spare key';
+      await page.evaluate(cs => { for (const c of cs) window.__yk.A.addTask({ content: c }); }, [SHOE, LAMP, MILK, KEYS]); await page.waitForTimeout(150);
+      await raw(SHOE, { checked: true, completedAt: '2026-11-10T10:25:10.000Z', closedAs: 'done', closedWhy: 'Sent by courier, tracking no. 4471', closedBy: 'claude', log: { e1: { at: '2026-11-10T10:25:30.000Z', by: 'claude', text: 'Result: Sent by courier' } } });
+      await clock('2026-11-10T19:26:00+09:00'); await act('closeTask', await idOf(SHOE), 'notneeded', 'Mistake'); h = await hist(SHOE);
+      check('a result written without a line is kept also when the closing line stored with it cannot hold it', h.slice(-4).join(' | ') === 'claude: Completed | claude: Result: Sent by courier | app: Before this change: Completed: Sent by courier, tracking no. 4471 | you: Changed to not needed: Mistake', h.slice(-5).join(' | '));
+      await quiet();
+      await clock('2026-11-10T19:27:00+09:00'); await act('closeTask', await idOf(LAMP), 'notneeded', 'Too late'); await quiet(); await raw(LAMP, { closedWhy: 'Added', closedBy: 'claude' });
+      await clock('2026-11-10T19:28:00+09:00'); await act('closeTask', await idOf(LAMP), 'done'); h = await hist(LAMP);
+      check('a short reason that an unrelated line happens to contain is not taken for known: it is written down', h.slice(-3).join(' | ') === 'you: Not needed: Too late | app: Before this change: Not needed: Added | you: Changed to done', h.slice(-4).join(' | '));
+      await quiet();
+      // 4d. A reopening empties the fields that said what the close was: the history keeps it, also for a close that a
+      //     session made without a line, or with a line in other words. Its Undo brings the fields back and adds no second line.
+      await raw(MILK, { checked: true, completedAt: '2026-11-10T10:28:10.000Z', closedAs: 'notneeded', closedWhy: 'Ken took it over', closedBy: 'claude' });
+      await raw(KEYS, { checked: true, completedAt: '2026-11-10T10:28:10.000Z', closedAs: 'notneeded', closedWhy: 'Ken took it over', closedBy: 'claude', log: { s1: { at: '2026-11-10T10:28:10.000Z', by: 'claude', text: 'Not needed - handed over' } } });
+      await clock('2026-11-10T19:29:00+09:00'); await act('reopenTask', await idOf(MILK), true); await quiet(); await act('reopenTask', await idOf(KEYS), true); h = [(await hist(MILK)).slice(-2).join(' > '), (await hist(KEYS)).slice(-3).join(' > ')];
+      check('a reopening keeps what the close was: the closing line of a close that had none, and the reason that no line held',
+        brief(await T(MILK)) === 'open/' && h[0] === 'claude: Not needed: Ken took it over > you: Reopened' && h[1] === 'claude: Not needed - handed over > app: Before this change: Not needed: Ken took it over > you: Reopened', h.join(' | '));
+      await clock('2026-11-10T19:29:20+09:00'); await undo(); await quiet(); h = await hist(KEYS);
+      check('Undo of the reopening brings outcome and reason back and adds no second closing line', brief(await T(KEYS)) === 'notneeded/Ken took it over' && h.filter(x => /Not needed/.test(x)).length === 2 && h.slice(-1)[0] === 'you: Reopening undone', brief(await T(KEYS)) + ' :: ' + h.slice(-4).join(' | '));
+      await clock('2026-11-10T19:30:00+09:00'); await act('reopenTask', await idOf(K2), true); h = await hist(K2);
+      check('a task that the app closed has its closing line already: its reopening adds only "Reopened"', h.slice(-1)[0] === 'you: Reopened' && h.filter(x => /Before this change/.test(x)).length === 0 && h.filter(x => /^you: Not needed: Plan changed: no move this year$/.test(x)).length === 1, h.slice(-4).join(' | '));
+      await undo(); await quiet();
+      // 4e. A close whose time lies before an older "Reopened" line (a session closed the task again and gave the close an
+      //     earlier time): its closing line is stored once and shown once, however often the task is reopened or changed.
+      const GYM = 'Pay the gym fee', BOOK = 'Lend the book to Mika', PHOTO = 'Send the photos to grandma';
+      await page.evaluate(cs => { for (const c of cs) window.__yk.A.addTask({ content: c }); }, [GYM, BOOK, PHOTO]); await page.waitForTimeout(150);
+      await clock('2026-11-10T19:31:00+09:00'); await act('closeTask', await idOf(GYM), 'done', 'Paid'); await quiet();
+      await clock('2026-11-10T19:32:00+09:00'); await act('reopenTask', await idOf(GYM));
+      await raw(GYM, { checked: true, completedAt: '2026-11-10T03:00:00.000Z', closedAs: 'done', closedWhy: 'Did it at lunch', closedBy: 'claude' });
+      const lunch = x => x.filter(l => /Completed: Did it at lunch$/.test(l)).length, g0 = lunch(await hist(GYM));
+      await clock('2026-11-10T19:33:00+09:00'); await act('reopenTask', await idOf(GYM), true); await clock('2026-11-10T19:33:20+09:00'); await undo(); await quiet(); const g1 = [lunch(await hist(GYM)), lunch(await texts(GYM))];
+      await clock('2026-11-10T19:34:00+09:00'); await act('reopenTask', await idOf(GYM), true); await clock('2026-11-10T19:34:20+09:00'); await undo(); await quiet();
+      await clock('2026-11-10T19:35:00+09:00'); await act('closeTask', await idOf(GYM), 'notneeded', 'No'); await quiet(); const g2 = [lunch(await hist(GYM)), lunch(await texts(GYM))], gb = (await texts(GYM)).filter(x => /Before this change/.test(x)).length;
+      // after the change the line built for that close is a bare "Completed": the stored line of the same moment says the same and more, so no second one is shown or stored
+      const bare = x => x.filter(l => /: Completed$/.test(l)).length, g3 = [bare(await hist(GYM)), bare(await texts(GYM))];
+      await clock('2026-11-10T19:36:00+09:00'); await act('reopenTask', await idOf(GYM), true); await clock('2026-11-10T19:36:20+09:00'); await undo(); await quiet();
+      const g4 = [bare(await hist(GYM)), bare(await texts(GYM)), lunch(await hist(GYM)), lunch(await texts(GYM))];
+      check('a close with a time before an older "Reopened" line: its closing line is stored once and shown once, however often the task is reopened or changed',
+        g0 === 1 && g1.join() === '1,1' && g2.join() === '1,1' && gb === 0 && g3.join() === '0,0' && g4.join() === '0,0,1,1' && brief(await T(GYM)) === 'notneeded/No', [g0, g1, g2, gb, g3, g4, brief(await T(GYM))].join(' :: '));
+      // 4e2. Two closes of one task in the same words at different times are two closes: each keeps its own line.
+      const FORM = 'Send the tax form'; await page.evaluate(c => window.__yk.A.addTask({ content: c }), FORM); await page.waitForTimeout(150);
+      await raw(FORM, { checked: true, completedAt: '2026-11-10T10:42:00.000Z', closedAs: 'done', closedWhy: 'Sent', closedBy: 'claude' });
+      await clock('2026-11-10T19:43:00+09:00'); await act('reopenTask', await idOf(FORM)); await quiet();
+      await raw(FORM, { checked: true, completedAt: '2026-11-10T10:50:00.000Z', closedAs: 'done', closedWhy: 'Sent', closedBy: 'claude' });
+      const sent = x => x.filter(l => /Completed: Sent$/.test(l)).length, f0 = sent(await hist(FORM));
+      await clock('2026-11-10T19:52:00+09:00'); await act('reopenTask', await idOf(FORM), true); await clock('2026-11-10T19:52:20+09:00'); await undo(); await quiet();
+      const f1 = [sent(await hist(FORM)), sent(await texts(FORM))];
+      check('two closes of one task in the same words at different times each keep their own line', f0 === 2 && f1.join() === '2,2', [f0, f1].join(' :: '));
+      // 4e3. A stored line of the closing time that only begins with the same letters says something else: a close that a
+      //      session put back in other words keeps its own line.
+      const RENT = 'Pay the rent'; await page.evaluate(c => window.__yk.A.addTask({ content: c }), RENT); await page.waitForTimeout(150);
+      await raw(RENT, { checked: true, completedAt: '2026-11-10T10:55:00.000Z', closedAs: 'done', closedWhy: 'Paid in cash', closedBy: 'claude' });
+      await clock('2026-11-10T19:57:00+09:00'); await act('reopenTask', await idOf(RENT)); await quiet();
+      await raw(RENT, { checked: true, completedAt: '2026-11-10T10:55:00.000Z', closedAs: 'done', closedWhy: 'Paid', closedBy: 'claude' });
+      const r0 = (await hist(RENT)).filter(l => /Completed: Paid( in cash)?$/.test(l)).map(l => l.replace(/^.*Completed: /, '')).sort().join('|');
+      check('a stored line of the closing time that only begins with the same letters is another statement: the close keeps its own line', r0 === 'Paid|Paid in cash', r0);
+      // 4f. A reason counts as known only when a line states exactly it: not when its letters stand inside another word, and
+      //     not when its words stand in a sentence that says something else.
+      await raw(BOOK, { checked: true, completedAt: '2026-11-10T10:36:00.000Z', closedAs: 'notneeded', closedWhy: 'ok', closedBy: 'claude', log: { s1: { at: '2026-11-10T10:36:00.000Z', by: 'claude', text: 'Closed: the book was taken' } } });
+      await raw(PHOTO, { checked: true, completedAt: '2026-11-10T10:36:00.000Z', closedAs: 'done', closedWhy: 'Sent', closedBy: 'claude', log: { s1: { at: '2026-11-10T10:36:00.000Z', by: 'claude', text: 'Done: he never sent it, Ken did' } } });
+      await clock('2026-11-10T19:37:00+09:00'); await act('reopenTask', await idOf(BOOK)); await act('closeTask', await idOf(PHOTO), 'notneeded', 'Mistake'); await quiet();
+      h = [(await hist(BOOK)).slice(-3).join(' > '), (await hist(PHOTO)).slice(-3).join(' > ')];
+      check('a reason whose letters only stand inside another word or sentence of a line is not taken for known: it is written down',
+        h[0] === 'claude: Closed: the book was taken > app: Before this change: Not needed: ok > you: Reopened' && h[1] === 'claude: Done: he never sent it, Ken did > app: Before this change: Completed: Sent > you: Changed to not needed: Mistake', h.join(' | '));
+      // 4g. Words that were written down once are known from then on, also a reason of two lines: a second change or
+      //     reopening writes them down no second time.
+      const PLUMB = 'Call the plumber'; await page.evaluate(c => window.__yk.A.addTask({ content: c }), PLUMB); await page.waitForTimeout(150);
+      await raw(PLUMB, { checked: true, completedAt: '2026-11-10T10:38:00.000Z', closedAs: 'notneeded', closedWhy: 'He came by himself.\nNo call needed', closedBy: 'claude', log: { s1: { at: '2026-11-10T10:38:00.000Z', by: 'claude', text: 'Closed after the visit' } } });
+      const nKept = x => x.filter(l => /Before this change/.test(l)).length;
+      await clock('2026-11-10T19:39:00+09:00'); await act('reopenTask', await idOf(PLUMB), true); await clock('2026-11-10T19:39:20+09:00'); await undo(); await quiet(); const k1 = nKept(await hist(PLUMB));
+      await clock('2026-11-10T19:40:00+09:00'); await act('reopenTask', await idOf(PLUMB), true); await clock('2026-11-10T19:40:20+09:00'); await undo(); await quiet(); const k2 = nKept(await hist(PLUMB));
+      await clock('2026-11-10T19:41:00+09:00'); await act('closeTask', await idOf(PLUMB), 'done', ''); await quiet(); const k3 = nKept(await hist(PLUMB));
+      check('words that were written down once are known from then on, also a reason of two lines: no second copy at the next reopening or change', k1 === 1 && k2 === 1 && k3 === 1 && brief(await T(PLUMB)) === 'done/', [k1, k2, k3, brief(await T(PLUMB))].join(' :: '));
+      // 5. Which line is the closing line of a close: one written around the closing time. A note written later is a note.
+      await raw(D, { checked: true, completedAt: '2026-11-08T09:00:00.000Z', closedAs: 'notneeded', closedWhy: 'Duplicate of the other desk task', closedBy: 'claude', log: { n1: { at: '2026-11-10T08:00:00.000Z', by: 'claude', text: 'Done: also removed the calendar entry for it' } } });
+      const late0 = (await hist(D)).slice(-2).join(' | ');
+      await clock('2026-11-10T19:30:00+09:00'); await act('closeTask', await idOf(D), 'done'); h = await hist(D);
+      check('a session\'s note two days after its close that begins with "Done" is a note: the close keeps its own line with its reason, also after a change of outcome',
+        late0 === 'claude: Not needed: Duplicate of the other desk task | claude: Done: also removed the calendar entry for it' && h.slice(-3).join(' | ') === late0 + ' | you: Changed to done' && (await texts(D)).includes('claude: Not needed: Duplicate of the other desk task'), h.slice(-4).join(' | '));
+      await quiet();
+      await raw(TOP, { checked: true, completedAt: '2026-11-10T09:00:00.000Z', closedAs: 'done', closedWhy: 'Topped up at the station', closedBy: 'claude', log: { n1: { at: '2026-11-10T09:10:00.000Z', by: 'claude', text: 'Closed the browser tab' } } });
+      await raw(CARD, { checked: true, completedAt: '2026-11-10T09:00:00.000Z', closedAs: 'done', closedWhy: 'Sent it', closedBy: 'claude', log: { s1: { at: '2026-11-10T08:59:00.000Z', by: 'claude', text: 'Done: sent it' } } });
+      h = (await hist(TOP)).slice(-2).join(' > ') + ' | ' + (await hist(CARD)).filter(x => /: (Completed|Done)/.test(x)).join(' > ');
+      check('a note ten minutes after the close does not stand in for its closing line; a session\'s closing line one minute before the closing time is that line',
+        h === 'claude: Completed: Topped up at the station > claude: Closed the browser tab | claude: Done: sent it', h);
+      await raw(PHONE, { checked: true, completedAt: '2026-11-09T09:00:00.000Z', closedAs: 'notneeded', closedWhy: 'No longer needed: paid by the office', closedBy: 'claude', log: { o1: { at: '2026-11-03T09:00:00.000Z', by: 'you', text: 'Completed' } } });
+      h = await hist(PHONE);
+      check('an older closing line, a reopening that left no line and a new close days later: the new close has its own line', h.slice(-2).join(' | ') === 'you: Completed | claude: Not needed: No longer needed: paid by the office', h.slice(-3).join(' | '));
+      await raw(DENT, { checked: true, completedAt: '2026-11-09T09:00:00.000Z', closedAs: 'done', closedWhy: 'Moved to Friday', closedBy: 'claude', log: { o1: { at: '2026-11-03T09:00:00.000Z', by: 'you', text: 'Completed' }, o2: { at: '2026-11-03T09:10:00.000Z', by: 'you', text: 'Changed to not needed: Duplicate' } } });
+      h = await hist(DENT);
+      check('closed, changed, reopened without a line and closed again by a session: the line of the new close is that close, with its own result', h.slice(-3).join(' | ') === 'you: Completed | you: Changed to not needed: Duplicate | claude: Completed: Moved to Friday', h.slice(-4).join(' | '));
+      await raw(BANK, { checked: true, completedAt: '2026-11-10T09:31:00.000Z', closedAs: 'notneeded', closedWhy: 'The habit stopped', closedBy: 'claude', log: { r1: { at: '2026-11-10T09:30:40.000Z', by: 'claude', text: 'done this round: ten minutes' } } });
+      h = await hist(BANK);
+      check('a line about one round written in small letters ("done this round") right before the close is not taken for the closing line', h.slice(-2).join(' | ') === 'claude: done this round: ten minutes | claude: Not needed: The habit stopped', h.slice(-3).join(' | '));
+      check('no page errors (history, fifth round)', errs.length === 0, errs.slice(0, 6).join('\n     '));
+      await ctx.close();
+    }
+    // Keys (still part G): suggestions put away with Esc come back when the text changes; Ctrl+Z with the keyboard on a
+    // select or a checkbox empties no field; keys sent right behind the key or click that opens a box land in its field.
+    {
+      const { ctx, page, errs } = await open(browser, { viewport: { width: 1280, height: 800 } });
+      await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(250);
+      const T = c => page.evaluate(x => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return t ? JSON.parse(JSON.stringify(t)) : null; }, c);
+      const val = sel => page.evaluate(s => { const e = document.querySelector(s); return e ? e.value : null; }, sel);
+      const n = sel => page.locator(sel).count(), w = ms => page.waitForTimeout(ms || 150);
+      const hasKb = id => page.waitForFunction(i => document.activeElement && document.activeElement.id === i, id);
+      const on = () => page.evaluate(() => { const a = document.activeElement; return a ? a.id || a.tagName : null; });
+      const home = async () => { for (let i = 0; i < 6 && (await n('.popwrap, .dlg, .find, .qa, .detail, .ed')) > 0; i++) { await page.keyboard.press('Escape'); await w(120); } await page.evaluate(() => { const a = document.activeElement; if (a && a.blur) a.blur(); }); };
+      // 1. quick add: Esc puts the suggestions away for the text as it is; any change of the text brings them back
+      await page.keyboard.press('q'); await hasKb('qa-name'); await page.keyboard.type('#'); await w(); const s0 = await n('.qa .menu .mi');
+      await page.keyboard.press('Escape'); await w(); const s1 = await n('.qa .menu .mi'), open1 = await n('.qa');
+      await page.keyboard.press('Backspace'); await w(); await page.keyboard.type('#'); await w(); const s2 = await n('.qa .menu .mi');
+      check('quick add: suggestions put away with Esc come back when the "#" is deleted and typed again', s0 > 0 && s1 === 0 && open1 === 1 && s2 === s0, [s0, s1, open1, s2].join());
+      await page.keyboard.press('Escape'); await w(); const s3 = await n('.qa .menu .mi'); await page.keyboard.type('c'); await w(); const s4 = await n('.qa .menu .mi');
+      await page.keyboard.press('Backspace'); await w(); const s5 = await n('.qa .menu .mi');
+      check('and when a letter typed behind it is deleted again', s3 === 0 && s4 > 0 && s5 === s0 && (await val('#qa-name')) === '#', [s3, s4, s5, await val('#qa-name')].join());
+      // 1b. A cursor that only moves changes no text: the suggestions stay away, also when it moves into the word.
+      await page.keyboard.type('o'); await w(); const c0 = await n('.qa .menu .mi'); await page.keyboard.press('Escape'); await w(); const c1 = await n('.qa .menu .mi');
+      await page.keyboard.press('ArrowLeft'); await w(); const c2 = await n('.qa .menu .mi'), at2 = await page.evaluate(() => document.activeElement.selectionStart);
+      await page.keyboard.press('Home'); await w(); await page.keyboard.press('End'); await w(); await page.keyboard.press('ArrowLeft'); await w(); const c3 = await n('.qa .menu .mi'), open2 = await n('.qa');
+      await page.keyboard.press('End'); await w(); await page.keyboard.press('Backspace'); await w(); const c4 = await n('.qa .menu .mi');
+      check('suggestions put away with Esc stay away while only the cursor moves, also into the word, and come back when the text changes',
+        c0 > 0 && c1 === 0 && c2 === 0 && at2 === 1 && c3 === 0 && open2 === 1 && c4 === s0 && (await val('#qa-name')) === '#', [c0, c1, c2, at2, c3, open2, c4, await val('#qa-name')].join());
+      // 1c. Esc with the cursor in the middle of the text (the suggestions belong to the word before it): away as well, and they stay away.
+      await page.keyboard.type('o abc'); await w(); await page.keyboard.press('Home'); await w(); await page.keyboard.press('ArrowRight'); await page.keyboard.press('ArrowRight'); await w();
+      const e0 = await n('.qa .menu .mi'), at3 = await page.evaluate(() => document.activeElement.selectionStart); await page.keyboard.press('Escape'); await w(); const e1 = await n('.qa .menu .mi'), open3 = await n('.qa');
+      await page.keyboard.press('ArrowLeft'); await w(); await page.keyboard.press('ArrowRight'); await w(); const e2 = await n('.qa .menu .mi');
+      check('Esc with the cursor in the middle of the text puts the suggestions away too, and they stay away while the cursor moves', e0 > 0 && at3 === 2 && e1 === 0 && open3 === 1 && e2 === 0 && (await val('#qa-name')) === '#o abc', [e0, at3, e1, open3, e2, await val('#qa-name')].join());
+      await home();
+      // 2. the add line under the list stays open for the next task: its suggestions are there again
+      await page.locator('button', { hasText: 'Add task' }).last().click(); await page.waitForSelector('.ed textarea'); await w(200);
+      const ed = () => page.evaluate(() => { const a = document.activeElement; return { val: a ? a.value : null, list: document.querySelectorAll('.ed .menu .mi').length }; });
+      await page.keyboard.type('#'); await w(); const a0 = await ed(); await page.keyboard.press('Escape'); await w(); const a1 = await ed();
+      await page.keyboard.press('Enter'); await w(300); const a2 = await ed(); await page.keyboard.type('#'); await w(); const a3 = await ed();
+      check('the add line: Esc on its suggestions, Enter adds the task with the sign in its name, and "#" in the next task shows the suggestions again',
+        a0.list > 0 && a1.list === 0 && a1.val === '#' && a2.val === '' && a3.list === a0.list && !!(await T('#')), JSON.stringify([a0, a1, a2, a3]));
+      await home();
+      // 3. Ctrl+Z with the keyboard on a select or a checkbox: nothing typed elsewhere in the box is taken out
+      await page.click('button[aria-label="Add project"]'); await page.waitForSelector('.dlg #f-name'); await hasKb('f-name');
+      await page.keyboard.type('Garden'); await page.keyboard.press('Tab'); await w(); const on1 = await on(); await page.keyboard.press('ArrowDown'); await w();
+      await page.keyboard.press('Control+z'); await w(300); const n1 = await val('#f-name');
+      await page.click('#f-isFavorite'); await w(); const on2 = await on(); await page.keyboard.press('Control+z'); await w(300); const n2 = await val('#f-name');
+      check('a form box: Ctrl+Z with the keyboard on its select or on its checkbox does not empty the name typed in it', on1 === 'f-color' && on2 === 'f-isFavorite' && n1 === 'Garden' && n2 === 'Garden' && (await n('.dlg')) === 1, [on1, on2, n1, n2].join());
+      await page.click('#f-name'); await page.keyboard.press('Control+z'); await w(300); const n3 = await val('#f-name');
+      check('in the name field itself Ctrl+Z is still the text\'s own undo', n3 !== 'Garden', JSON.stringify(n3));
+      await home();
+      // 4. Keys in one burst, sent without waiting for the box: the field has the keyboard before the next key arrives
+      const cdp = await ctx.newCDPSession(page);
+      const vk = k => (k === '/' ? 191 : k.toUpperCase().charCodeAt(0)), code = k => (k === '/' ? 'Slash' : 'Key' + k.toUpperCase());
+      const keyEv = k => [cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code: code(k), text: k, windowsVirtualKeyCode: vk(k) }), cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code: code(k), windowsVirtualKeyCode: vk(k) })];
+      const burst = keys => Promise.all(keys.flatMap(keyEv));
+      const clickBurst = async (sel, keys) => { const r = await page.evaluate(s => { const b = document.querySelector(s).getBoundingClientRect(); return { x: b.left + Math.min(20, b.width / 2), y: b.top + b.height / 2 }; }, sel);
+        await Promise.all([cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: r.x, y: r.y, button: 'left', clickCount: 1 }), cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: r.x, y: r.y, button: 'left', clickCount: 1 }), ...keys.flatMap(keyEv)]); };
+      await burst(['/', 'a', 'b', 'c']); await page.waitForSelector('#search-in'); await w(300); const b1 = await val('#search-in'); await home();
+      await burst(['q', 'a', 'b', 'c']); await page.waitForSelector('#qa-name'); await w(300); const b2 = await val('#qa-name'); await home();
+      await clickBurst('button[aria-label="Add project"]', ['a', 'b', 'c']); await page.waitForSelector('#f-name'); await w(300); const b3 = await val('#f-name'); await home();
+      const tid = await page.evaluate(() => [...window.__yk.S.tasks.values()].find(v => v.content === 'Fix the broken bike light').id);
+      await page.evaluate(i => window.__yk.UI.openTask(i), tid); await page.waitForSelector('.dt-title'); await w(250);
+      await clickBurst('.dt-title', ['x', 'y', 'z']); await w(300); const b4 = await val('#dt-title'); await home();
+      check('keys typed right behind the key or click that opens a box land in its field: search, quick add, a form box, the task screen\'s name',
+        b1 === 'abc' && b2 === 'abc' && b3 === 'abc' && b4 === 'Fix the broken bike lightxyz', JSON.stringify([b1, b2, b3, b4]));
+      check('no page errors (keys, fifth round)', errs.length === 0, errs.slice(0, 6).join('\n     '));
+      await ctx.close();
+    }
+    // The card (still part G).
+    {
+      // (a) A card that scrolls inside (a very low window): a line that has scrolled under the head takes no tap beside the head.
+      for (const [w, h, touch] of [[1280, 260, false], [915, 240, true]]) {
+        const { ctx, page, errs } = await open(browser, touch ? { viewport: { width: w, height: h }, isMobile: true, hasTouch: true } : { viewport: { width: w, height: h } });
+        await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(250);
+        const id = await page.evaluate(() => { const { A, S } = window.__yk, b = new Set(S.tasks.keys()); for (let i = 0; i < 30; i++) A.addTask({ content: 'Strip probe ' + String(i).padStart(2, '0'), projectId: 'inbox' }); return [...S.tasks.keys()].filter(k => !b.has(k))[6]; });
+        await page.waitForFunction(i => !!document.querySelector('.view .chk[data-id="' + i + '"]'), id); await page.waitForTimeout(200);
+        const p = await page.evaluate(id => { const k = document.querySelector('.view .chk[data-id="' + id + '"]'), v = document.querySelector('.view'), tb = document.querySelector('.topbar'), T = tb ? tb.getBoundingClientRect().bottom : 0; let r = k.getBoundingClientRect(); v.scrollTop += (r.top + r.bottom) / 2 - (T + 18); r = k.getBoundingClientRect(); return { cx: (r.left + r.right) / 2, cy: (r.top + r.bottom) / 2 }; }, id);
+        await page.waitForTimeout(100); if (touch) await page.touchscreen.tap(p.cx, p.cy); else await page.mouse.click(p.cx, p.cy);
+        await page.waitForSelector('.cc'); await page.waitForTimeout(200);
+        const m0 = await page.evaluate(() => { const pop = document.querySelector('.pop'), q = pop.getBoundingClientRect(); return { up: pop.classList.contains('up'), max: pop.scrollHeight - pop.clientHeight, left: q.left, top: q.top, bottom: q.bottom }; });
+        const want = Math.min(m0.max, 24);
+        if (!touch) { await page.mouse.move(m0.left + 120, (m0.top + Math.min(m0.bottom, h)) / 2); await page.mouse.wheel(0, m0.up ? -want : want); }
+        else await page.evaluate(([d, up]) => { const pop = document.querySelector('.pop'); pop.scrollTop += up ? -d : d; }, [want, m0.up]);   // a finger drag inside the card
+        await page.waitForTimeout(250);
+        const f = await page.evaluate(() => {
+          const pop = document.querySelector('.pop'), cc = pop.querySelector('.cc'), q = pop.getBoundingClientRect(), hd = cc.querySelector('.cc-h').getBoundingClientRect(), mis = [...cc.querySelectorAll(':scope > .mi')];
+          const what = (x, y) => { const e = document.elementFromPoint(x, y); if (!e) return 'none'; const b = e.closest('button'); return b && b.closest('.cc') ? 'line' : e.closest('.cc-h') ? 'head' : e.closest('.cc') ? 'card' : 'outside'; };
+          for (const b of mis) { const r = b.getBoundingClientRect(), a = Math.max(r.top, hd.top, q.top) + 1, z = Math.min(r.bottom, hd.bottom, q.bottom) - 1; if (z - a >= 4) { const y = (a + z) / 2; return { y, at: [1, 2, 3, 7, 40].map(dx => what(q.left + dx, y)).join() }; } }
+          return null; });
+        if (f) for (const dx of touch ? [2, 7] : [2]) { if (touch) await page.touchscreen.tap(m0.left + dx, f.y); else await page.mouse.click(m0.left + dx, f.y); await page.waitForTimeout(350); }
+        const t = await page.evaluate(i => { const t = window.__yk.S.tasks.get(i); return !!t && !t.checked; }, id);
+        check((touch ? 'phone held sideways' : 'computer') + ', a window so low that the card scrolls inside: a line that has scrolled under the head cannot be tapped beside the head', m0.max > 4 && !!f && !/line/.test(f.at) && t && (await page.locator('.cc').count()) === 1 && (await page.locator('.toast').count()) === 0,
+          'scrolls ' + m0.max + ' ' + JSON.stringify(f) + ' open ' + t + ' card ' + (await page.locator('.cc').count()) + ' ' + (await page.locator('.toast').allInnerTexts()).join('/'));
+        check('no page errors (low window, ' + w + 'x' + h + ')', errs.length === 0, errs.slice(0, 6).join('\n     ')); await ctx.close();
+      }
+      // (b) A narrow window with keys: the circle that has the keyboard is in sight but lies under a message. Enter opens
+      //     its card and the list stays where it is.
+      {
+        const { ctx, page, errs } = await open(browser, { viewport: { width: 700, height: 600 } });
+        await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(250);
+        const ids = await page.evaluate(() => { const { A, S } = window.__yk, b = new Set(S.tasks.keys()); for (let i = 0; i < 40; i++) A.addTask({ content: 'Jump probe ' + String(i).padStart(2, '0'), projectId: 'inbox' }); return [...S.tasks.keys()].filter(k => !b.has(k)); });
+        await page.waitForFunction(i => !!document.querySelector('.view .chk[data-id="' + i + '"]'), ids[39]); await page.waitForTimeout(200);
+        await page.evaluate(() => window.__yk.UI.toast('Where a message lies')); await page.waitForSelector('.toast');
+        const Y = await page.evaluate(() => { const r = document.querySelector('.toast').getBoundingClientRect(); return (r.top + r.bottom) / 2; });
+        await page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+        await page.evaluate(([id, Y]) => { const k = document.querySelector('.view .chk[data-id="' + id + '"]'), v = document.querySelector('.view'), r = k.getBoundingClientRect(); v.scrollTop += (r.top + r.bottom) / 2 - Y; k.focus({ preventScroll: true }); }, [ids[13], Y]);
+        await page.waitForTimeout(100); await page.keyboard.press('Enter'); await page.waitForSelector('.cc'); await page.waitForTimeout(100); await page.keyboard.press('Enter'); await page.waitForSelector('.toast'); await page.waitForTimeout(600);
+        const b = await page.evaluate(() => { const a = document.activeElement, v = document.querySelector('.view'), r = a.getBoundingClientRect(), hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+          return { circle: a.classList.contains('chk'), under: !!(hit && hit.closest('.toast')), st: Math.round(v.scrollTop) }; });
+        await page.keyboard.press('Enter'); await page.waitForSelector('.cc', { timeout: 2000 }).catch(() => {}); await page.waitForTimeout(250);
+        const a = await page.evaluate(() => ({ st: Math.round(document.querySelector('.view').scrollTop), card: document.querySelectorAll('.cc').length }));
+        check('a narrow window, keys only: Enter on a circle that is in sight but lies under a message opens its card and does not move the list', b.circle && b.under && a.card === 1 && a.st === b.st, JSON.stringify(b) + ' -> ' + JSON.stringify(a));
+        check('no page errors (circle under a message)', errs.length === 0, errs.slice(0, 6).join('\n     ')); await ctx.close();
+      }
+      // (c) The task is closed, reopened or deleted elsewhere while its card is open: the card closes and says that nothing
+      //     was saved. After his own choice it says nothing of the kind.
+      {
+        const { ctx, page, errs } = await open(browser, { viewport: { width: 1280, height: 800 } });
+        await page.goto(PAGE + '#inbox'); await page.waitForSelector('.vh h1'); await page.waitForTimeout(250);
+        const T = c => page.evaluate(x => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x); return t ? JSON.parse(JSON.stringify(t)) : null; }, c);
+        const idOf = c => page.evaluate(x => [...window.__yk.S.tasks.values()].find(v => v.content === x).id, c);
+        const quiet = () => page.waitForFunction(() => !document.querySelector('.toast'), null, { timeout: 9000 });
+        const said = async () => (await page.locator('.toast').allInnerTexts()).map(x => x.replace(/\s+/g, ' ').trim()).join(' / ');
+        const circle = async c => { const k = page.locator('.task', { hasText: c }).first().locator('.chk'); await k.scrollIntoViewIfNeeded(); await k.click(); await page.waitForSelector('.cc'); await page.waitForTimeout(120); };
+        const outside = (c, f) => page.evaluate(([x, f]) => { const t = [...window.__yk.S.tasks.values()].find(v => v.content === x), d = window.__YK_DB__.doc('tasks/' + t.id); return f ? d.update(f) : d.delete(); }, [c, f || null]);
+        const F = 'Fix the broken bike light', D = 'Clean the desk', W = 'Water the plants', BANK = 'Ask the bank about the wire limit';
+        await circle(F); await outside(F, { checked: true, completedAt: '2026-11-10T09:31:00.000Z', closedAs: 'done', closedBy: 'claude' }); await page.waitForTimeout(350);
+        let c1 = await page.locator('.cc').count(), s1 = await said(), t = await T(F);
+        const left1 = await page.locator('.chk[data-id="' + t.id + '"]').count();
+        check('the task is closed elsewhere while its card is open: the card closes and says what happened and that nothing was saved; its row has left the list, so it does not say to tap the circle again',
+          c1 === 0 && s1 === 'This task was closed elsewhere while its card was open. Nothing was saved.' && left1 === 0 && t.checked && t.closedBy === 'claude', c1 + ' :: ' + s1 + ' :: ' + left1);
+        await quiet(); await page.evaluate(() => { location.hash = '#completed'; }); await page.waitForSelector('.closed-f'); await page.waitForTimeout(200);
+        await circle(F); const lines = (await page.locator('.cc > .mi .tx').allInnerTexts()).join('|'); await outside(F, { checked: false, completedAt: null }); await page.waitForTimeout(350);
+        c1 = await page.locator('.cc').count(); s1 = await said(); t = await T(F);
+        check('a closed task is reopened elsewhere while its card is open: the same', lines === 'Reopen|Change to not needed…' && c1 === 0 && s1 === 'This task was reopened elsewhere while its card was open. Nothing was saved.' && !t.checked, lines + ' :: ' + c1 + ' :: ' + s1);
+        await quiet(); await page.evaluate(() => { location.hash = '#inbox'; }); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+        await circle(D); await outside(D); await page.waitForTimeout(350); c1 = await page.locator('.cc').count(); s1 = await said();
+        check('the task is deleted elsewhere while its card is open: the card closes and says so', c1 === 0 && s1 === 'This task was deleted elsewhere while its card was open. Nothing was saved.' && !(await T(D)), c1 + ' :: ' + s1);
+        await quiet();
+        // The Not needed box says the same when its task is deleted elsewhere: the words typed in it are gone with it.
+        const LIB = 'Return the library books'; await page.evaluate(i => window.__yk.UI.notNeeded(i), await idOf(LIB)); await page.waitForSelector('.nn-dlg'); await page.waitForTimeout(150);
+        await page.locator('#nn-why').fill('my own words'); await outside(LIB); await page.waitForTimeout(350); c1 = await page.locator('.nn-dlg').count(); s1 = await said();
+        check('the task is deleted elsewhere while the Not needed box is open: the box closes and says so', c1 === 0 && s1 === 'This task was deleted elsewhere while this box was open. Nothing was saved.' && !(await T(LIB)), c1 + ' :: ' + s1);
+        await quiet();
+        // A task that changes so that its card would offer something else AND leaves the list (Today: it now repeats from
+        // tomorrow): the message does not send him to a circle that is no longer there.
+        const PARCEL = 'Pick up the parcel', LETTER = 'Post the letter';
+        await page.evaluate(cs => { for (const c of cs) window.__yk.A.addTask({ content: c, due: { date: '2026-11-10', time: null, string: '', recurring: false } }); }, [PARCEL, LETTER]);
+        await page.evaluate(() => { location.hash = '#today'; }); await page.waitForSelector('.vh h1'); await page.waitForTimeout(250);
+        const circleOf = async c => { const k = page.locator('.chk[data-id="' + (await idOf(c)) + '"]').first(); await k.scrollIntoViewIfNeeded(); await k.click(); await page.waitForSelector('.cc'); await page.waitForTimeout(120); };   // the Today view has cards, not rows
+        await circleOf(PARCEL); await outside(PARCEL, { due: { date: '2026-11-11', time: null, string: 'every day', recurring: true } }); await page.waitForTimeout(350);
+        c1 = await page.locator('.cc').count(); s1 = await said(); const left2 = await page.locator('.chk[data-id="' + (await idOf(PARCEL)) + '"]').count();
+        check('a task that changes under its card and leaves the list: the message says so without "tap its circle again"', c1 === 0 && left2 === 0 && s1 === 'This task changed while its card was open. Nothing was saved.' && !(await T(PARCEL)).checked, c1 + ' :: ' + left2 + ' :: ' + s1);
+        await quiet();
+        await circleOf(LETTER); await outside(LETTER, { due: { date: '2026-11-10', time: null, string: 'every day', recurring: true } }); await page.waitForTimeout(350);
+        c1 = await page.locator('.cc').count(); s1 = await said(); const left3 = await page.locator('.chk[data-id="' + (await idOf(LETTER)) + '"]').count();
+        check('a task that changes under its card and stays in the list: the message says to tap its circle again', c1 === 0 && left3 === 1 && s1 === 'This task changed while its card was open. Nothing was saved: tap its circle again.', c1 + ' :: ' + left3 + ' :: ' + s1);
+        await quiet(); await page.evaluate(() => { location.hash = '#inbox'; }); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+        // His own "Done" is saved after the row has faded (240 ms). In that moment no card opens on a task that this close
+        // is about to change: its sub-tasks (they close with it) and the task above it (its card would be out of date).
+        // So no card closes under his finger with "changed elsewhere" after his own choice. Another task's card opens as ever.
+        const PIC = 'Plan the picnic', BREAD = 'Buy the bread', CUPS = 'Bring the cups';
+        await page.evaluate(([p, a, b]) => { const k = window.__yk, id = k.A.addTask({ content: p }); k.A.addTask({ content: a, parentId: id }); k.A.addTask({ content: b, parentId: id }); }, [PIC, BREAD, CUPS]); await page.waitForTimeout(200);
+        // taps "Done" on the open card and, 60 ms later (the row is fading), the circle of another task; says whether a card opened for it
+        const during = other => page.evaluate(o => new Promise(res => { document.querySelector('.cc > .mi').click();
+          setTimeout(() => { const c = document.querySelector('.task .chk[data-id="' + o + '"]'); if (c) c.click(); setTimeout(() => res({ circle: !!c, card: document.querySelectorAll('.cc').length }), 90); }, 60); }), other);
+        await circle(BREAD); const d1 = await during(await idOf(PIC)); await page.waitForTimeout(600); const m1 = await said(); await quiet();
+        await circle(PIC); const n1 = (await page.locator('.cc-note > div').allInnerTexts()).join(' / '); const d2 = await during(await idOf(CUPS)); await page.waitForTimeout(600); const m2 = await said(), fam = [await T(PIC), await T(BREAD), await T(CUPS)].map(x => x.checked && x.closedAs + '/' + x.closedBy).join(' | ');
+        check('while his own "Done" is on its way, no card opens on the task above it or on a sub-task it takes along, and no "changed elsewhere" message follows',
+          d1.circle && d1.card === 0 && m1 === '1 task completed Undo' && n1 === 'Also closes its 1 open sub-task.' && d2.circle && d2.card === 0 && m2 === '2 tasks completed Undo' && fam === 'done/you | done/you | done/you', JSON.stringify([d1, m1, n1, d2, m2, fam]));
+        await quiet();
+        await circle(W); const d3 = await during(await idOf(BANK)); const head3 = d3.card ? await page.locator('.cc .cc-t').innerText() : ''; await page.keyboard.press('Escape'); await page.waitForTimeout(600); const m3 = await said();
+        check('another task\'s card opens as ever while a row fades', d3.circle && d3.card === 1 && head3 === BANK && m3 === '1 task completed Undo' && (await T(W)).checked && !(await T(BANK)).checked, JSON.stringify([d3, head3, m3]));
+        await page.evaluate(i => window.__yk.A.reopenTask(i), await idOf(W)); await page.waitForTimeout(150); await quiet();
+        await page.locator('.task', { hasText: W }).first().locator('.chk').click(); await page.waitForTimeout(250); const again = await page.locator('.cc').count(); await page.keyboard.press('Escape'); await page.waitForTimeout(150);
+        check('when the fade is over, the same task takes a card again', again === 1, String(again));
+        await circle(W); await page.locator('.cc > .mi').first().click(); await page.waitForTimeout(700); s1 = await said(); t = await T(W);
+        await quiet(); await page.evaluate(() => { location.hash = '#completed'; }); await page.waitForSelector('.closed-f'); await page.waitForTimeout(200);
+        await circle(W); await page.locator('.cc > .mi', { hasText: 'Reopen' }).click(); await page.waitForTimeout(500); const s2 = await said(), t2 = await T(W);
+        check('his own choice on the card ("Done", then "Reopen" in Closed) brings no such message', t.checked && s1 === '1 task completed Undo' && !t2.checked && !/while its card was open/.test(s2) && s2 !== '', s1 + ' :: ' + s2);
+        await quiet(); await page.evaluate(() => { location.hash = '#inbox'; }); await page.waitForSelector('.vh h1'); await page.waitForTimeout(200);
+        // (d) A click on the first line in the very moment in which the card has drawn the changed task (before it closes)
+        await circle(BANK); const bid = await idOf(BANK);
+        const clicked = await page.evaluate(id => new Promise(res => {
+          const mo = new MutationObserver(() => { const note = document.querySelector('.cc-note'), b = document.querySelector('.cc > .mi'); if (note && b) { mo.disconnect(); b.click(); res(true); } });
+          mo.observe(document.body, { childList: true, subtree: true }); setTimeout(() => { mo.disconnect(); res(false); }, 2500);
+          window.__YK_DB__.doc('tasks/outside5').set({ content: 'Outside sub-task five', parentId: id, projectId: 'inbox', checked: false, order: 1, priority: 4, labels: [], log: {} }); }), bid);
+        await page.waitForTimeout(700); t = await T(BANK); const kid = await T('Outside sub-task five'); s1 = await said();
+        check('a click on the card\'s first line in the very moment it has drawn the changed task saves nothing and says so', clicked && !t.checked && !!kid && !kid.checked && s1 === 'This task changed while its card was open. Nothing was saved: tap its circle again.', clicked + ' :: ' + JSON.stringify([t.checked, kid && kid.checked]) + ' :: ' + s1);
+        // (e) The same in the search results. There the page gives the first result's circle to the next result when the
+        // first one leaves: the circle that opened the card is still in the page, but it is another task's circle now.
+        await quiet();
+        const JAM = ['Order the quince jam', 'Taste the quince jam', 'Label the quince jam'];
+        await page.evaluate(cs => { for (const c of cs) window.__yk.A.addTask({ content: c }); }, JAM); await page.waitForTimeout(150);
+        await page.evaluate(() => window.__yk.UI.search()); await page.waitForSelector('#search-in'); await page.locator('#search-in').fill('quince'); await page.waitForTimeout(250);
+        const found = async i => { await page.locator('.find .chk[data-id="' + i + '"]').click(); await page.waitForSelector('.cc'); await page.waitForTimeout(120); };
+        const j0 = await idOf(JAM[0]), j1 = await idOf(JAM[1]);
+        await found(j0); await outside(JAM[0], { content: 'Order the plum jam', due: { date: '2026-11-11', time: null, string: 'every day', recurring: true } }); await page.waitForTimeout(350);
+        c1 = await page.locator('.cc').count(); s1 = await said(); const left4 = await page.locator('.find .chk[data-id="' + j0 + '"]').count(), rest4 = await page.locator('.find .chk').count();
+        check('search: a task that changes under its card and leaves the results: the message does not send him to the circle (the spot holds the next result\'s circle now)',
+          c1 === 0 && left4 === 0 && rest4 === 2 && s1 === 'This task changed while its card was open. Nothing was saved.', [c1, left4, rest4, s1].join(' :: '));
+        await quiet();
+        await found(j1); await outside(JAM[1], { due: { date: '2026-11-11', time: null, string: 'every day', recurring: true } }); await page.waitForTimeout(350);
+        c1 = await page.locator('.cc').count(); s1 = await said(); const left5 = await page.locator('.find .chk[data-id="' + j1 + '"]').count();
+        check('search: a task that changes under its card and stays in the results: the message says to tap its circle again', c1 === 0 && left5 === 1 && s1 === 'This task changed while its card was open. Nothing was saved: tap its circle again.', [c1, left5, s1].join(' :: '));
+        await page.locator('.find button[aria-label="Close search"]').click(); await page.waitForSelector('.find', { state: 'detached' }); await quiet();
+        // (f) A save that throws after the fade (none ever has, but a row must not stay dead if one does): the row is not
+        // left faded, and its circle takes a card again.
+        const SWEEP = 'Sweep the balcony'; await page.evaluate(c => window.__yk.A.addTask({ content: c }), SWEEP); await page.waitForTimeout(150);
+        await page.evaluate(() => { const A = window.__yk.A, real = A.closeTask; A.closeTask = function () { A.closeTask = real; throw new Error('made-up failure of the save'); }; });
+        await circle(SWEEP); await page.locator('.cc > .mi').first().click(); await page.waitForTimeout(700);
+        const threw = errs.some(x => /made-up failure of the save/.test(x)); for (let i = errs.length - 1; i >= 0; i--) if (/made-up failure of the save/.test(errs[i])) errs.splice(i, 1);
+        const row5 = page.locator('.task', { hasText: SWEEP }).first(), faded = await row5.evaluate(n => n.classList.contains('going')), open5 = !(await T(SWEEP)).checked;
+        await row5.locator('.chk').click(); await page.waitForTimeout(250); const card5 = await page.locator('.cc').count();
+        if (card5) { await page.locator('.cc > .mi').first().click(); await page.waitForTimeout(700); }
+        check('a save that throws after the fade does not leave the row dead: it is not faded, and its circle takes a card again', threw && !faded && open5 && card5 === 1 && (await T(SWEEP)).checked, JSON.stringify([threw, faded, open5, card5]));
+        await quiet();
+        check('no page errors (card and a change from elsewhere)', errs.length === 0, errs.slice(0, 6).join('\n     ')); await ctx.close();
+      }
+    }
   }
   await browser.close();
   console.log(state.failed ? state.failed + ' check(s) FAILED' : 'all checks passed');

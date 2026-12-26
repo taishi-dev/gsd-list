@@ -295,6 +295,8 @@ button.sync:hover{background:var(--side-hover)}
 .cc>.mi{height:36px;min-height:36px;flex:none;font-weight:600;touch-action:manipulation;position:relative}
 /* a line takes taps up to the card's left edge: the circle's tap ring reaches 2px further left than the line is drawn */
 .cc>.mi::before{content:"";position:absolute;left:-4px;top:0;bottom:0;width:4px}
+/* the head covers that strip too: a line that has scrolled under the head takes no tap beside it */
+.cc-h::before{content:"";position:absolute;left:-4px;top:0;bottom:0;width:4px}
 .cc>.mi:focus-visible{background:var(--bg-hover);outline:2px solid var(--p3);outline-offset:-2px}
 .cc>.mi.cc-more{font-weight:400;color:var(--fg-2)}
 .cc-why{padding:8px 8px 6px}

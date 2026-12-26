@@ -163,14 +163,36 @@ const closedWith = t => (t && t.checked && t.completedAt ? descendants(t.id).fil
     their own since that step. A sub-task that was given its own outcome or reason afterwards is its own matter, and
     stays so when the task's outcome later happens to match it again (ownTurn). The task's own reason may have been
     reworded since ("Change the reason…" changes only the task): its sub-tasks still follow it. */
-const TURN = /^(Changed to (done|not needed)|(Reason|Result)(: | removed))/;
-/** Whether a sub-task's outcome or reason was changed on its own since the close it shares with the task: its history
-    then has a line about that change which the task's history has no twin of (a change that took it along wrote one
-    line in each, at the same moment). */
-const ownTurn = (k, t) => { const T = Date.parse(t.completedAt) - 1000, at = x => logLines(x).filter(e => Date.parse(e.at) >= T && TURN.test(e.text)).map(e => Date.parse(e.at)), theirs = at(t); return at(k).some(a => !theirs.some(b => Math.abs(a - b) < 1000)); };
+const TURN = /^(Changed to (done|not needed)|(Reason|Result)(: | removed))/, UNDONE = /^Change undone/;
+/** Whether a sub-task's outcome or reason was changed on its own since the close it shares with the task. Its history
+    then has a line about that change which the task's history has no twin of (a change that took it along wrote a line
+    in each at the same moment). A change that was undone again ("Change undone") is no change. A reason that only
+    differs from the task's is no sign of an own change: a session closes each sub-task with its own reason, in its own
+    words. Words that were written without a line are not lost when the task's change replaces them (keepClose). */
+const ownTurn = (k, t) => {
+  const T = Date.parse(t.completedAt) - 1000, since = x => logLines(x).filter(e => Date.parse(e.at) >= T && (TURN.test(e.text) || UNDONE.test(e.text))), theirs = since(t).map(e => Date.parse(e.at));
+  let own = 0;
+  for (const e of since(k)) {
+    const at = Date.parse(e.at);
+    if (theirs.some(b => Math.abs(at - b) < 1000)) continue;
+    own = UNDONE.test(e.text) ? Math.max(0, own - 1) : own + 1;
+  }
+  return own > 0;
+};
 const turnedWith = t => closedWith(t).filter(k => closedAs(k) === closedAs(t) && !ownTurn(k, t));
 const sameDue = (a, b) => !!a && !!b && (a.date || null) === (b.date || null) && (a.time || null) === (b.time || null) && (a.string || '') === (b.string || '') && !!a.recurring === !!b.recurring;
 const OPENED = { checked: false, completedAt: null, closedAs: null, closedWhy: null, closedBy: null };
+/** The history keeps what a close was, before its fields change (another outcome, another reason) or go (a reopening).
+    A task closed outside the app (by a Claude session, or before the app wrote such lines) has no line for its close:
+    it gets one now. It says what is still known of that close (closingLine): after an earlier change that is less than
+    today's fields say. And the words of its reason or result are kept when no line holds them (they were written
+    without one): the fields are about to lose them. */
+const keepClose = k => {
+  const cl = closingLine(k), w = closedWhy(k), add = {};
+  if (cl) add[logKey()] = cl;
+  if (w && !logKnows(k, w, cl)) add[logKey()] = { at: nowIso(), by: 'app', text: 'Before this change: ' + closeNote(closedAs(k), w) };
+  if (Object.keys(add).length) patch('tasks', k.id, { log: { ...(k.log || {}), ...add } });
+};
 const isOverdue = (t, today) => !!(t.due && t.due.date && (t.due.date < today));
 const activeCount = pid => (ix().byProj.get(pid) || []).filter(t => !t.checked).length;
 
@@ -230,20 +252,16 @@ const A = {
     as = as === 'notneeded' ? 'notneeded' : 'done'; why = String(why || '').trim() || null;
     const stands = k => { const c = S.tasks.get(k); return !!c && !!c.checked && closedAs(c) === as && (c.closedWhy || null) === why; };   // still as this step left it
     if (t.checked) {
-      // The history keeps what the close itself was. A task closed outside the app (by a Claude session, or before the
-      // app wrote such lines) has no line for it: it gets one now, before the fields change again. It says what is still
-      // known of that close (closingLine): after an earlier change that is less than today's fields say.
-      const say = k => { const cl = closingLine(k); if (cl) patch('tasks', k.id, { log: { ...(k.log || {}), [logKey()]: cl } }); };
       if (t.closedAs === as) {                      // same outcome: only the line changes
         const old = t.closedWhy || null; if (why === (closedWhy(t) || null)) return;
-        say(t); A.updateTask(id, { closedWhy: why });
-        UI.toast(as === 'notneeded' ? 'Reason saved' : 'Saved', () => { if (stands(id)) A.updateTask(id, { closedWhy: old }); }, null, id);
+        keepClose(t); A.updateTask(id, { closedWhy: why });
+        UI.toast(as === 'notneeded' ? 'Reason saved' : 'Saved', () => { if (stands(id)) A.updateTask(id, { closedWhy: old }, 'Change undone'); }, null, id);
         return;
       }
       const same = [t, ...turnedWith(t)], n = same.length, to = as === 'notneeded' ? 'not needed' : 'done';
       const before = same.map(k => ({ id: k.id, closedAs: closedAs(k), closedWhy: k.closedWhy || null, closedBy: k.closedBy || 'you' }));
-      same.forEach(k => { say(k); A.updateTask(k.id, { closedAs: as, closedWhy: why, closedBy: 'you' }); });
-      UI.toast(n > 1 ? n + ' tasks changed to ' + to : 'Changed to ' + to, () => before.forEach(b => { if (stands(b.id)) A.updateTask(b.id, { closedAs: b.closedAs, closedWhy: b.closedWhy, closedBy: b.closedBy }); }), null, id);
+      same.forEach(k => { keepClose(k); A.updateTask(k.id, { closedAs: as, closedWhy: why, closedBy: 'you' }); });
+      UI.toast(n > 1 ? n + ' tasks changed to ' + to : 'Changed to ' + to, () => before.forEach(b => { if (stands(b.id)) A.updateTask(b.id, { closedAs: b.closedAs, closedWhy: b.closedWhy, closedBy: b.closedBy }, 'Change undone'); }), null, id);
       return;
     }
     const all = [t, ...descendants(id).filter(k => !k.checked)], n = all.length;
@@ -253,13 +271,14 @@ const A = {
       // Undo reopens only what this step closed and nobody touched since: a sub-task that got another outcome or its own reason afterwards stays closed
       () => all.forEach(k => { const c = S.tasks.get(k.id); if (stands(k.id) && c.completedAt === f.completedAt) A.updateTask(k.id, OPENED); }), null, id);
   },
-  /** Reopens a closed task, and with it the sub-tasks that were closed in the same step.
+  /** Reopens a closed task, and with it the sub-tasks that were closed in the same step. What each close was stays in
+      the history (keepClose): the fields that said it are emptied.
       say: show a message with an Undo that gives each of them its outcome, its reason and its closing time back. */
   reopenTask(id, say) {
     const t = S.tasks.get(id); if (!t || !t.checked) return;
     const all = [t, ...closedWith(t)];
     const was = all.map(k => [k.id, { checked: true, completedAt: k.completedAt || null, closedAs: closedAs(k), closedWhy: k.closedWhy || null, closedBy: k.closedBy || null }]);
-    all.forEach(k => A.updateTask(k.id, OPENED));
+    all.forEach(k => { keepClose(k); A.updateTask(k.id, OPENED); });
     if (say) UI.toast(all.length > 1 ? all.length + ' tasks reopened' : 'Reopened',
       () => was.forEach(([k, f]) => { const c = S.tasks.get(k); if (c && !c.checked) A.updateTask(k, f, 'Reopening undone'); }), null, id);
   },

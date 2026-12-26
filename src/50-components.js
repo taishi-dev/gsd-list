@@ -10,7 +10,7 @@ function toggleShut(key) { if (SHUT.has(key)) SHUT.delete(key); else SHUT.add(ke
     typing: Ctrl+Z asks them whether anything was typed since the step behind the newest message was made. KB.fading
     counts the choices that are still fading out and are not saved yet; KB.as is the count at the moment such a choice
     was made, for the message that comes when it is saved. KB.pt is where the pointer or the finger last let go. */
-const KB = { key: false, down: new Map(), step: 0, typed: 0, fading: 0, as: 0, pt: null };
+const KB = { key: false, down: new Map(), step: 0, typed: 0, fading: 0, as: 0, pt: null, going: new Set() };   // going: the tasks whose close is chosen and not saved yet (their rows fade)
 /** Whether an element takes typed text: a text field, not a checkbox, a button or a select. */
 const isText = t => { const tag = t && t.tagName; return !!t && (tag === 'TEXTAREA' || !!t.isContentEditable || (tag === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test(t.type || ''))); };
 /** A key that is held down repeats. In this app a repeat never acts: a held Enter presses nothing and sends nothing
@@ -126,12 +126,16 @@ const WhyLine = ({ t }) => (closedWhy(t) ? html`<div class="t-desc t-why">${(clo
 function CloseChoice({ t, close, run, kb }) {
   const was = useRef(!!(t && t.checked)), ref = useRef(null), keys = useRef(null), box = useRef(false), gone = !t || !!t.checked !== was.current;
   const home = () => setTimeout(() => kbHome(kb), 0);
-  useEffect(() => { if (gone) close(); }, [gone]);
   // What the card offers (its lines and what else the choice does) is fixed when it opens. When the task changes under
   // it (another device, a Claude session) so that it would offer something else, or its lines would move away from under
-  // the finger, it closes and says so: a second tap on the same spot never saves what the first tap did not show.
-  const offer = useRef(null), moved = useRef(false), picked = useRef(false);
-  useEffect(() => { if (moved.current) { moved.current = false; close(); UI.toast('This task changed while its card was open. Nothing was saved: tap its circle again.'); } });
+  // the finger, it closes and says so: a second tap on the same spot never saves what the first tap did not show. The
+  // same when the task was closed, reopened or deleted elsewhere meanwhile (gone), but not after his own choice.
+  // The message says what happened. It tells him to tap the circle again only when that circle is still there: when the
+  // row has left the list, the next task's circle lies at that spot. (picked is a safety net: his own pick takes the
+  // card away in the same moment, so it never draws itself as gone after it.)
+  const offer = useRef(null), moved = useRef(false), picked = useRef(false), OPEN = ' while its card was open. Nothing was saved';
+  useEffect(() => { if (gone) { close(); if (!picked.current) UI.toast('This task was ' + (!t ? 'deleted' : t.checked ? 'closed' : 'reopened') + ' elsewhere' + OPEN + '.'); } }, [gone]);
+  useEffect(() => { if (moved.current) { moved.current = false; close(); UI.toast('This task changed' + OPEN + (kb && kb.el && kb.el.isConnected && kb.el.dataset.id === kb.id ? ': tap its circle again.' : '.')); } });
   useLayoutEffect(() => {
     const b = ref.current && ref.current.querySelector('button'); if (b) b.focus({ preventScroll: true });
     const h = e => { if (keys.current) keys.current(e); };
@@ -217,7 +221,10 @@ function askClose(e, t, run) {
   const el = e.currentTarget;
   // A key press on a circle that was scrolled out of sight (it kept the keyboard while the list moved): the circle is
   // brought back into sight first, so that the card opens where it can be seen and never above the window.
-  if (!(e.detail > 0)) { const v = el.getBoundingClientRect(), h = document.elementFromPoint((v.left + v.right) / 2, (v.top + v.bottom) / 2); if (!h || !el.contains(h)) el.scrollIntoView({ block: 'center' }); }
+  if (!(e.detail > 0)) {
+    const v = el.getBoundingClientRect(), h = document.elementsFromPoint((v.left + v.right) / 2, (v.top + v.bottom) / 2).find(n => !n.closest('.toastbox'));   // a message that lies over the circle does not put it out of sight
+    if (!h || !el.contains(h)) el.scrollIntoView({ block: 'center' });
+  }
   const r = el.getBoundingClientRect(), x = (r.left + r.right) / 2;
   // At the edge of the screen a browser may report a tap at the middle of the circle instead of where the finger was:
   // the card is laid on the finger, so that the second tap on the same spot finds its first line.
@@ -244,11 +251,19 @@ function kbHome(kb) {
   const next = same && (seen(same) || !near) ? same : near || same;                        // the list is not thrown to another day to follow the task
   if (next) next.focus();
 }
+/** Whether a close that was chosen and is not saved yet (its row fades) is about to change this task: its own, the close
+    of a task above it (that takes its open sub-tasks along), or the close of one of its sub-tasks (that changes what its
+    card says). A card opened now would be out of date within a moment. */
+const kinGoing = t => {
+  if (!KB.going.size) return false;
+  for (let p = t, n = 0; p && n < 40; p = p.parentId && S.tasks.get(p.parentId), n++) if (KB.going.has(p.id)) return true;
+  return descendants(t.id).some(k => KB.going.has(k.id));
+};
 function useComplete(t) {
   const [going, setGoing] = useState(false);
   // The choice is made now and saved after the fade: what he types in between comes after it (see Ctrl+Z).
-  const fade = fn => { setGoing(true); KB.fading++; const s0 = ++KB.step; setTimeout(() => { KB.fading--; KB.as = s0; try { fn(); } finally { KB.as = 0; } setGoing(false); }, 240); };
-  return [going, e => { if (!going) askClose(e, t, fade); }];
+  const fade = fn => { setGoing(true); KB.fading++; KB.going.add(t.id); const s0 = ++KB.step; setTimeout(() => { KB.fading--; KB.as = s0; try { fn(); } finally { KB.as = 0; KB.going.delete(t.id); setGoing(false); } }, 240); };
+  return [going, e => { if (!going && !kinGoing(t)) askClose(e, t, fade); }];
 }
 
 function Meta({ t, showProj, showQ, noDate }) {

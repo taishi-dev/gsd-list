@@ -257,6 +257,142 @@ const closedLike = (page, id, want, ms) => until(page, ([i, w]) => { const t = w
   if (opened.length) check('with an obsidian link that names the vault and the note', /^obsidian:\/\/new\?vault=SecondBrain&file=GSD%20list%2FTasks%2F/.test(opened[0]) && /&clipboard&overwrite$/.test(opened[0]), opened[0]);
   await A.goto(srv.siteUrl + '#inbox').catch(() => {}); await until(A, () => window.__yk && window.__yk.S.phase === 'ready', null, 10000);
 
+  // ---- 11c. which version the app runs, and "Check for a new version"
+  const built = (/VERSION = '([0-9a-f]+)'/.exec(fs.readFileSync(path.join(__dirname, '..', 'site', 'sw.js'), 'utf8')) || [])[1];
+  const toastSays = (page, re, ms) => until(page, src => [...document.querySelectorAll('.toast')].some(t => new RegExp(src).test(t.textContent)), re.source, ms);
+  const openAccount = async page => { await page.locator('.side-top .me').click(); await page.locator('.menu .mi', { hasText: 'Account and sync' }).click(); await page.waitForSelector('#set-account'); };
+  const askVersion = page => page.locator('.set-b button', { hasText: 'Check for a new version' }).click();
+  await openAccount(B);
+  check('settings name the version this device runs', !!built && (await B.locator('#set-version').innerText()).includes(built), built + ' / ' + (await B.locator('#set-version').innerText().catch(() => 'no line')));
+  await askVersion(B);
+  check('nothing newer is out: it says so and stays where it is', (await toastSays(B, /newest version of GSD list/)) && (await B.locator('#set-version').count()) === 1);
+  srv.state.swDown = true;
+  await askVersion(B);
+  check('the version cannot be read: it says so and changes nothing', (await toastSays(B, /could not be checked/)) && (await B.locator('#set-version').count()) === 1 && !(await B.locator('.set-b button', { hasText: 'Check for a new version' }).isDisabled()));
+  const checkBtn = B.locator('.set-b button', { hasText: 'Check for a new version' }), restartBtn = B.locator('.set-b button', { hasText: 'Restart GSD list' });
+  const versionLine = () => B.locator('#set-version').innerText().catch(() => 'no line');
+  // The time limit of a check runs from his tap (45 s; a test sets its own). A check never hangs without a word.
+  const limit = ms => B.evaluate(n => { window.__YK_UPD_WAIT__ = n; }, ms);
+  const toasts = () => B.locator('.toast').allInnerTexts().then(a => a.map(x => x.replace(/\s+/g, ' ').trim()).join(' / '));
+  const quietB = () => until(B, () => !document.querySelector('.toast'), null, 9000);
+  await quietB();
+  srv.state.swDown = false; srv.state.siteHold = 'sw.js'; await limit(1500);                        // the version file is asked for and no answer comes
+  await askVersion(B); await B.waitForTimeout(300);
+  const held = (await checkBtn.isDisabled()) && (await toasts()) === '';
+  const gaveUp = await toastSays(B, /could not be checked/, 10000), free1 = !(await checkBtn.isDisabled());
+  srv.state.siteHold = null; await B.waitForTimeout(1200);                                          // the answer comes after all
+  const late = await toasts();
+  check('a version file that is never answered: the check ends at its time limit, says so and frees the button; the late answer says nothing more',
+    held && gaveUp && free1 && (late === '' || late === 'The version could not be checked. This needs a connection.') && (await restartBtn.count()) === 0, [held, gaveUp, free1, late].join(' :: '));
+  await quietB();
+  srv.state.swVersion = 'feedfacecafe'; srv.state.swOldOwn = true; await limit(20000);              // a newer version is out, but the browser's own look is still handed the older file
+  await askVersion(B);
+  const notYet = await toastSays(B, /not ready yet/, 8000);
+  check('the page reads a newer version while the browser is still handed the older one: nothing is called ready, and no restart is offered',
+    notYet && !(await checkBtn.isDisabled()) && (await restartBtn.count()) === 0 && !/newer one is ready/.test(await versionLine()) && (await versionLine()).includes(built), notYet + ' :: ' + (await toasts()) + ' :: ' + (await versionLine()));
+  await quietB();
+  srv.state.swOldOwn = false; srv.state.swHoldOwn = true; await limit(1500);                        // now the browser's own fetch of the newer version gets no answer
+  await askVersion(B);
+  const notYet2 = await toastSays(B, /not ready yet/, 10000), free2 = !(await checkBtn.isDisabled());
+  check('the browser\'s own fetch of the newer version gets no answer: the check ends at its time limit, says that the newer version is not ready yet and frees the button',
+    notYet2 && free2 && (await restartBtn.count()) === 0, notYet2 + ' :: ' + free2 + ' :: ' + (await toasts()));
+  srv.state.siteFail = 'app.js'; srv.state.swHoldOwn = false;                                       // the answer comes after all: the fetch goes on unseen, and one of the files cannot be fetched
+  await B.waitForTimeout(1500);
+  for (let i = 0; i < 60 && !(await B.evaluate(() => navigator.serviceWorker.getRegistration().then(r => !r || (!r.installing && !r.waiting)))); i++) await B.waitForTimeout(250);
+  const silent = await toasts();
+  check('a fetch that fails after its check has ended says nothing', silent === '' || /not ready yet/.test(silent), silent);
+  await quietB(); await limit(20000);
+  srv.state.swDown = false; srv.state.swVersion = 'feedfacecafe'; srv.state.siteFail = 'app.js';   // a newer version is published, but one of its files cannot be fetched
+  await B.evaluate(() => { window.__before = true; });
+  await askVersion(B);
+  const notLoaded = await toastSays(B, /could not be loaded/, 30000);
+  check('a newer version that cannot be fetched completely: it says so, the button is free again and the app stays as it is',
+    notLoaded && !(await checkBtn.isDisabled()) && (await restartBtn.count()) === 0 && (await versionLine()).includes(built) && (await B.evaluate(() => window.__before === true)), notLoaded + ' ' + (await versionLine()));
+  srv.state.siteFail = null; srv.state.siteHold = 'app.js';                                         // now it can, slowly
+  await quietB(); await limit(4000);
+  await askVersion(B);
+  const loading = await toastSays(B, /newer version is loading/, 30000);
+  // he does not wait for it: he closes the settings and types a task
+  await B.keyboard.press('Escape'); await B.waitForSelector('.set', { state: 'detached' });
+  await B.keyboard.press('q'); await B.waitForSelector('#qa-name'); await B.keyboard.type('Typed while the new version loads');
+  srv.state.siteHold = null;                                                                        // the files arrive and the newer version takes over
+  const ready = await toastSays(B, /new version of GSD list is ready/, 30000);
+  await B.waitForTimeout(4500);                                                                     // longer than the time limit of the check: an ended check says nothing more
+  check('a newer version that arrives while he types does not restart the app: his text stays, the restart is on offer, and the ended check says nothing more',
+    loading && ready && (await B.evaluate(() => window.__before === true)) && (await B.locator('#qa-name').inputValue().catch(() => 'no field')) === 'Typed while the new version loads' && (await B.locator('.toast button', { hasText: 'Reload' }).count()) === 1 && (await toasts()) === 'A new version of GSD list is ready. Reload',
+    loading + ' ' + ready + ' ' + (await B.locator('#qa-name').inputValue().catch(() => 'no field')) + ' :: ' + (await toasts()));
+  await B.keyboard.press('Enter');
+  const typed = await until(B, () => [...window.__yk.S.tasks.values()].some(t => t.content === 'Typed while the new version loads'));
+  await B.keyboard.press('Escape'); await B.waitForSelector('.qa', { state: 'detached' }).catch(() => {});
+  await openAccount(B);
+  check('the settings say that a newer version is ready and offer the restart instead of the check', typed && /newer one is ready/.test(await versionLine()) && (await versionLine()).includes(built) && (await restartBtn.count()) === 1 && (await checkBtn.count()) === 0, await versionLine());
+  await settled(B);
+  await restartBtn.click();
+  const restarted = await until(B, () => !window.__before && !!window.__yk && window.__yk.S.phase === 'ready', null, 30000);
+  const kept = await B.evaluate(() => caches.keys()).catch(e => ['error ' + e.message]);
+  await openAccount(B);
+  check('the restart starts the newer version, and the settings name it', restarted && kept.length === 1 && kept[0] === 'gsd-list-feedfacecafe' && (await versionLine()).includes('feedfacecafe') && (await checkBtn.count()) === 1 && (await restartBtn.count()) === 0, restarted + ' ' + JSON.stringify(kept) + ' ' + (await versionLine()));
+  await askVersion(B);
+  check('asked again it is the newest one', await toastSays(B, /newest version of GSD list/));
+  // The restart button comes where the check button was. A second tap that was meant for "Check for a new version" (here:
+  // a click in the very moment the restart button is there) must not restart the app. A tap a second later does.
+  await quietB();
+  srv.state.swVersion = 'c0ffee123456';
+  await B.evaluate(() => { window.__before = true; window.__hit = 0;
+    const tick = () => { const b = [...document.querySelectorAll('.set-b button')].find(x => /Restart GSD list/.test(x.textContent)); if (b) { b.click(); window.__hit = 1; } else requestAnimationFrame(tick); };
+    requestAnimationFrame(tick); });
+  await askVersion(B);
+  const hit = await until(B, () => window.__hit === 1, null, 15000);
+  await B.waitForTimeout(600);
+  const stayed = await B.evaluate(() => window.__before === true && window.__hit === 1).catch(() => false);
+  await B.waitForTimeout(700);                                                                      // its first second is over
+  const offered = (await restartBtn.count()) === 1 && !(await restartBtn.isDisabled());
+  if (offered) await restartBtn.click();
+  const restarted2 = await until(B, () => !window.__before && !!window.__yk && window.__yk.S.phase === 'ready', null, 30000);
+  await openAccount(B);
+  check('a click in the moment the restart button appears does not restart the app; a click a second later does',
+    hit && stayed && offered && restarted2 && (await versionLine()).includes('c0ffee123456'), [hit, stayed, offered, restarted2, await versionLine()].join(' :: '));
+  // An answer that comes after its check has ended never touches a later check, also when it is a failure.
+  await quietB();
+  srv.state.swPark = []; await limit(1500);
+  await askVersion(B);                                                                              // check 1: its request gets no answer and the check ends at its limit
+  const ended1 = await toastSays(B, /could not be checked/, 10000);
+  await quietB(); await limit(20000);
+  await askVersion(B);                                                                              // check 2 asks too
+  for (let i = 0; i < 100 && srv.state.swPark.length < 2; i++) await B.waitForTimeout(50);
+  const parked = srv.state.swPark.length;
+  if (parked === 2) srv.state.swPark[0](503);                                                       // check 1's request fails at last
+  await B.waitForTimeout(700);
+  const busy2 = await checkBtn.isDisabled(), quiet2 = await toasts();
+  const park = srv.state.swPark; srv.state.swPark = null; park.slice(1).forEach(f => f(200));       // check 2 gets its answer
+  const own2 = await toastSays(B, /newest version of GSD list/, 8000);
+  check('a failure that arrives after its check has ended does not end the next check: that one goes on and gives its own answer',
+    ended1 && parked === 2 && busy2 && quiet2 === '' && own2 && !(await checkBtn.isDisabled()), [ended1, parked, busy2, quiet2, own2].join(' :: '));
+  // A worker that an earlier check watched is replaced by a still newer version during a later check: that is no failed
+  // fetch. Only a page that opened without a worker gets there (after a takeover any other page offers the restart, not
+  // the check), so this device forgets its worker and opens the app anew.
+  await quietB();
+  await B.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r && r.unregister()));
+  await B.reload();
+  const anew = await until(B, () => !!window.__yk && window.__yk.S.phase === 'ready', null, 30000);
+  for (let i = 0; i < 80 && !(await B.evaluate(() => navigator.serviceWorker.getRegistration().then(r => !!(r && r.active)))); i++) await B.waitForTimeout(250);
+  const noWorker = await B.evaluate(() => window.__yk && true).then(() => true, () => false);
+  await openAccount(B);
+  srv.state.swVersion = 'deadbeef0001'; srv.state.siteHold = 'app.js'; await limit(1500);          // the next version arrives slowly: check 1 watches its worker and ends at its limit
+  await askVersion(B);
+  const l1 = await toastSays(B, /newer version is loading/, 10000), n1 = await toastSays(B, /not ready yet/, 10000);
+  srv.state.siteHold = null;                                                                        // it arrives and takes over
+  for (let i = 0; i < 80 && !(await B.evaluate(() => caches.keys().then(k => k.length === 1 && k[0] === 'gsd-list-deadbeef0001'))); i++) await B.waitForTimeout(250);
+  await quietB();
+  srv.state.swVersion = 'deadbeef0002'; await limit(20000);                                         // a still newer one: it replaces the worker that check 1 watched
+  const asks = (await checkBtn.count()) === 1;
+  if (asks) await askVersion(B);
+  const end2 = await until(B, () => [...document.querySelectorAll('.toast')].some(t => /is ready|could not be loaded|could not be checked|not ready yet/.test(t.textContent)), null, 20000), said2 = await toasts();
+  check('a worker that an earlier check watched is replaced by a still newer version during a later check: the later check says "ready", not "could not be loaded"',
+    anew && noWorker && l1 && n1 && asks && end2 && said2 === 'A new version of GSD list is ready. Reload' && (await restartBtn.count()) === 1, [anew, l1, n1, asks, end2, said2].join(' :: '));
+  await B.keyboard.press('Escape'); await B.waitForSelector('.set', { state: 'detached' });
+  check('the restart loses nothing', (await settled(B)) && (await settled(A)) && (await yk(B, () => window.__yk.S.tasks.size)) === (await yk(A, () => window.__yk.S.tasks.size)) && (await yk(A, () => [...window.__yk.S.tasks.values()].some(t => t.content === 'Typed while the new version loads'))) && (await B.locator('.auth-card').count()) === 0);
+
   // ---- 12. account: backup, password, sign out
   await B.locator('.side-top .me').click(); await B.locator('.menu .mi', { hasText: 'Account and sync' }).click(); await B.waitForSelector('#set-account');
   await B.waitForTimeout(200); await shot(B, 'web-8-account-settings');

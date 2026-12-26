@@ -54,19 +54,29 @@ const byWhen = (a, b) => ((Date.parse(a.at) || 0) - (Date.parse(b.at) || 0)) || 
 const logLines = t => Object.entries((t && t.log) || {}).filter(([, e]) => e && e.at && e.text).map(([k, e]) => ({ k, ...e })).sort(byWhen);
 // A session may word its own closing line freely ("Finished: sent it", "done", "Marked as done"): any of these is taken.
 const CLOSING = /^(completed?\b|done\b|finished\b|closed\b|closing\b|not needed|marked (as )?(done|completed?|not needed)|task (completed?|done|closed|finished))/i, ROUND = /^(completed this round|done this round|done this time|skipped this time|not needed this time)/i;
-/** Whether the history already holds the line for the close a task is in now. It is the last closing line that no
-    "Reopened" took back, written at the closing time or after it. A line about one round of a repeating task is not it, a
-    line from before the task was reopened is not it, a line from long before the closing time belongs to an earlier close
-    (the task was reopened without a line), and a later "Changed to ..." is not it either. An open task needs none. */
+/** Whether a task's history states these words (a reason or a result), whatever the letter case, in a line where such
+    words stand: a closing line, a line about a change of the outcome or the reason, or a line that kept them before a
+    change. The line must state exactly them, behind its colon ("Not needed: Too late", "Reason: Too late"): words that
+    only share letters with a line ("ok" in "the book was taken"), or that stand in a sentence that says something else,
+    are not known. "Added" or "Date moved" hold no reason at all. also: a line that is about to be written. */
+const KEEPS = /^(Changed to (done|not needed)|(Reason|Result): |Before this change: )/;
+const saidIn = e => { const m = /^[^:]*:\s*([\s\S]*)$/.exec(String(e.text).replace(/^Before this change: /, '')); return m ? noDot(m[1].trim()).toLowerCase() : null; };   // also a reason of several lines
+const logKnows = (t, w, also) => { const n = noDot(String(w).trim()).toLowerCase(); return !n || [...logLines(t), ...(also ? [also] : [])].some(e => (KEEPS.test(e.text) || (CLOSING.test(e.text) && !ROUND.test(e.text))) && saidIn(e) === n); };
+/** Whether the history already holds the line for the close a task is in now. It is a closing line that no "Reopened"
+    took back, written around the closing time: from two minutes before it (a session's own clock) to five minutes after
+    it (a session that writes its line in a second step). A line about one round of a repeating task is not it, a line
+    from before the task was reopened is not it, a line from long before the closing time belongs to an earlier close
+    (the task was reopened without a line), a note written later that happens to begin with "Done" is a note, and a
+    later "Changed to ..." is not it either. An open task needs none. */
 function closingSaid(t) {
   if (!(t && t.checked && t.completedAt)) return true;
-  let cur = null, held = null;
+  const T = Date.parse(t.completedAt); let cur = null, held = null;
   for (const e of logLines(t)) {
     if (/^Reopening undone/.test(e.text)) { cur = held; held = null; }
     else if (/^Reopened/.test(e.text)) { held = cur; cur = null; }
-    else if (CLOSING.test(e.text) && !ROUND.test(e.text)) cur = e;
+    else if (CLOSING.test(e.text) && !ROUND.test(e.text)) { const at = Date.parse(e.at); if (at >= T - 120000 && at <= T + 300000) cur = e; }
   }
-  return !!cur && Date.parse(cur.at) >= Date.parse(t.completedAt) - 120000;
+  return !!cur;
 }
 /** The line for the close a task is in now, when its history holds none (it was closed elsewhere, or long ago): built
     from its outcome fields. When the outcome or the reason was changed after that close, today's fields are no longer
@@ -77,7 +87,13 @@ function closingLine(t) {
   const T = Date.parse(t.completedAt), since = logLines(t).filter(e => Date.parse(e.at) >= T - 1000);
   const turn = since.find(e => /^Changed to (done|not needed)/.test(e.text)), edited = since.some(e => /^(Reason|Result)(: | removed)/.test(e.text));
   const as = turn ? (/^Changed to not needed/.test(turn.text) ? 'done' : 'notneeded') : closedAs(t);
-  return { at: t.completedAt, by: turn ? 'app' : t.closedBy === 'claude' ? 'claude' : t.closedBy === 'you' ? 'you' : 'app', text: closeNote(as, turn || edited ? '' : closedWhy(t)) };
+  const cl = { at: t.completedAt, by: turn ? 'app' : t.closedBy === 'claude' ? 'claude' : t.closedBy === 'you' ? 'you' : 'app', text: closeNote(as, turn || edited ? '' : closedWhy(t)) };
+  // The history may hold this very line already: stored at an earlier change or reopening, and hidden from closingSaid by
+  // a "Reopened" line that is dated after it (a session closed the task again and gave the close an earlier time). Then it
+  // is said: it is neither shown nor stored a second time. That also goes for a stored line of this very moment that says
+  // the same and more ("Completed: Paid" where the line built after a change is a bare "Completed"). A line with the same
+  // words from another time belongs to another close and hides nothing.
+  return logLines(t).some(e => Date.parse(e.at) === T && (e.text === cl.text || String(e.text).indexOf(cl.text + ': ') === 0)) ? null : cl;
 }
 /** Everything that happened to a task, oldest first: log entries, notes (comments), and what the dates imply. */
 function timelineOf(t) {

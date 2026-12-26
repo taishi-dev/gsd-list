@@ -62,7 +62,7 @@ function TaskEditor({ task, defaults, big, keepOpen, onDone }) {
   const [deadline, setDeadline] = useState(task ? task.deadline || null : null);
   const [where, setWhere] = useState({ projectId: src.projectId || 'inbox', sectionId: src.sectionId || null, parentId: src.parentId || null });
   const [ignored, setIgnored] = useState(() => new Set(task ? parseQuick(task.content || '', { projectId: task.projectId }).toks.map(t => t.text) : []));
-  const [caret, setCaret] = useState(0), [sugIdx, setSugIdx] = useState(0), [hid, setHid] = useState(null);   // hid: the text before the cursor at which Esc put the suggestions away
+  const [caret, setCaret] = useState(0), [sugIdx, setSugIdx] = useState(0), [hid, setHid] = useState(null);   // hid: the text at which Esc put the suggestions away; they stay away until the text changes, wherever the cursor goes
   const ta = useRef(null), da = useRef(null);
   const p = parseQuick(text, { ignored, projectId: where.projectId });
   const eDue = p.due !== undefined ? p.due : due, ePrio = p.priority || prio, eLabels = [...new Set([...labels, ...p.labels])], eDeadline = p.deadline || deadline;
@@ -88,10 +88,10 @@ function TaskEditor({ task, defaults, big, keepOpen, onDone }) {
     const id = A.addTask({ ...fields, projectId: eWhere.projectId, sectionId: eWhere.sectionId, parentId: eWhere.parentId });
     if (d0.quadrant) setQuadrant(id, d0.quadrant); else queueClassify(id);
     if (big) UI.toast('Task added to ' + projName(eWhere.projectId), () => UI.openTask(id), 'Open');
-    if (keepOpen) { setText(''); setDesc(''); setIgnored(new Set()); setLabels(d0.labels || []); setPrio(d0.priority || 4); setDue(d0.due || null); setDeadline(null); if (ta.current) ta.current.focus(); }
+    if (keepOpen) { setText(''); setHid(null); setDesc(''); setIgnored(new Set()); setLabels(d0.labels || []); setPrio(d0.priority || 4); setDue(d0.due || null); setDeadline(null); if (ta.current) ta.current.focus(); }
     else if (onDone) onDone(id);
   };
-  const sm = hid === text.slice(0, caret) ? null : /(?:^|\s)([#@])([^\s#@]*)$/.exec(text.slice(0, caret)); let sug = [];
+  const sm = hid === text ? null : /(?:^|\s)([#@])([^\s#@]*)$/.exec(text.slice(0, caret)); let sug = [];
   if (sm) {
     const f = sm[2].toLowerCase();
     sug = sm[1] === '#' ? [projOf('inbox'), ...ix().projects].filter(x => x.name.toLowerCase().includes(f)).map(x => ({ label: x.name, ins: '#' + x.name, p: x }))
@@ -107,7 +107,7 @@ function TaskEditor({ task, defaults, big, keepOpen, onDone }) {
     if (e.isComposing || e.keyCode === 229) return;
     if (sug.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setSugIdx(i => (i + (e.key === 'ArrowDown' ? 1 : sug.length - 1)) % sug.length); return; }
     if (sug.length && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); accept(sug[Math.min(sugIdx, sug.length - 1)]); return; }
-    if (sug.length && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setHid(text.slice(0, caret)); return; }   // Esc puts the suggestions away first: the text stays
+    if (sug.length && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setHid(text); return; }   // Esc puts the suggestions away first: the text stays
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
     else if (e.key === 'Escape') { e.stopPropagation(); if (onDone) onDone(); }
   };
@@ -120,7 +120,7 @@ function TaskEditor({ task, defaults, big, keepOpen, onDone }) {
       <div class="hlwrap"><div class="back" aria-hidden="true">${segs}</div>
         <textarea ref=${ta} id=${big ? 'qa-name' : null} rows="1" value=${text} aria-label="Task name" data-enter="send"
           placeholder=${task ? 'Task name' : 'Task name, e.g. Email Linh tomorrow 9am p1'}
-          onInput=${e => { setText(e.target.value); setCaret(e.target.selectionStart); }} onKeyDown=${onKey}
+          onInput=${e => { setText(e.target.value); setCaret(e.target.selectionStart); setHid(null); }} onKeyDown=${onKey}
           onKeyUp=${e => setCaret(e.target.selectionStart)} onClick=${e => setCaret(e.target.selectionStart)}></textarea></div>
       ${sug.length ? html`<div class="menu" style="border:1px solid var(--line);border-radius:8px;margin-top:6px;max-height:190px;overflow:auto">
         ${sug.slice(0, 8).map((s, i) => html`<button class=${cx('mi', i === Math.min(sugIdx, sug.length - 1) && 'act')} onMouseDown=${e => { e.preventDefault(); accept(s); }}>

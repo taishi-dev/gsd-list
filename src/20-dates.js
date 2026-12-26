@@ -172,6 +172,7 @@ const DateNL = (() => {
   ];
   const TAILS = { start: rx('\\s+(?:starting(?:\\s+on)?|from)\\s+'), until: rx('\\s+(?:until|ending(?:\\s+on)?|till)\\s+'), forN: rx('\\s+for\\s+(\\d{1,3})\\s+(day|week|month|year)s?' + B), sp: rx('\\s+(?:at\\s+)?') };
   const INTERVAL = { days: 1, weeks: 1, months: 1, years: 1 };
+  const MONTHLY = { months: 1, years: 1, monthday: 1, nthweekday: 1, yearday: 1 };   // rules whose own period is a month or a year
 
   function matches(sp, d) {
     const y = d.getFullYear(), mo = d.getMonth() + 1, dd = d.getDate(), L = dim(y, mo);
@@ -230,7 +231,7 @@ const DateNL = (() => {
       let mm, t, d; const j0 = j;
       if ((mm = at(TAILS.start, s, j)) && (d = pDate(s, TAILS.start.lastIndex, { ...o, loose: true }))) { sp.start = d.date; j = d.end; continue; }
       if ((mm = at(TAILS.until, s, j))) { const k = TAILS.until.lastIndex; if ((d = pDate(s, k, { ...o, loose: true }))) { end = { k, date: d.date }; j = d.end; ends.push([j0, j]); continue; } }
-      if ((mm = at(TAILS.forN, s, j))) { end = { n: +mm[1], u: mm[2].toLowerCase() }; j = TAILS.forN.lastIndex; ends.push([j0, j]); continue; }
+      if ((mm = at(TAILS.forN, s, j))) { end = { n: +mm[1], u: mm[2].toLowerCase(), from: sp.start || o.today }; j = TAILS.forN.lastIndex; ends.push([j0, j]); continue; }
       if ((mm = at(TAILS.sp, s, j))) {
         const k = TAILS.sp.lastIndex - (/at\s+$/i.test(mm[0]) ? mm[0].replace(/^\s+/, '').length : 0);
         if ((t = pTime(s, k, true))) { time = t.time; j = t.end; continue; }
@@ -240,11 +241,24 @@ const DateNL = (() => {
     // The end is worked out last, from the first date of the series, whatever the order of the words ("for 5 days from
     // dec 1"). A length counts the days it names: "every day for 3 days" is three times, its end is the third day. An end
     // typed as a weekday or a day without a year that would lie before the first date is the one after it ("starting
-    // monday until friday" is the Friday of that week).
+    // monday until friday" is the Friday of that week): only while it is typed. A wording that was kept with such an end
+    // (from before ends were written out as dates, or written by a session) is read as it stands: on a later day its
+    // start may read as next year's, and the end must not follow it there. A kept length ("for 3 days") likewise reads as
+    // it always did, counted from the start that stood before it or from the day of reading: the rules for a typed
+    // length are for typing alone.
     if (end) {
       delete sp.until; const b = first(sp, sp.start || o.today);   // the first date of the series: from its start when one is given, also one that has passed
-      if (end.u) sp.until = add(end.u === 'day' ? add(b, end.n) : end.u === 'week' ? add(b, 7 * end.n) : end.u === 'month' ? addMonths(b, end.n) : addMonths(b, 12 * end.n), -1);
-      else { const d = end.date < b ? pDate(s, end.k, { ...o, today: b, loose: true }) : null; sp.until = d && d.date >= b ? d.date : end.date; }
+      if (end.u && o.stored) sp.until = end.u === 'day' ? add(end.from, end.n) : end.u === 'week' ? add(end.from, 7 * end.n) : end.u === 'month' ? addMonths(end.from, end.n) : addMonths(end.from, 12 * end.n);
+      else if (end.u) {
+        sp.until = add(end.u === 'day' ? add(b, end.n) : end.u === 'week' ? add(b, 7 * end.n) : end.u === 'month' ? addMonths(b, end.n) : addMonths(b, 12 * end.n), -1);
+        // Months and years on a monthly or yearly rule count the months: the dates of such a rule do not keep the day of
+        // the first one (the 31st becomes the 28th and stays there, the first Monday moves), so the first date that lies
+        // in a month beyond the length ends the series, also when it comes before the same day that much later.
+        const mo = (end.u === 'month' ? 1 : end.u === 'year' ? 12 : 0) * end.n, mi = x => { const d = un(x); return d.getFullYear() * 12 + d.getMonth(); };
+        if (mo && mo <= 1200 && MONTHLY[sp.kind]) {
+          for (let d = b, g = 0; d && g < 1300; g++) { d = INTERVAL[sp.kind] ? step(sp, d) : seek(sp, d, false); if (d && mi(d) - mi(b) >= mo) { if (add(d, -1) < sp.until) sp.until = add(d, -1); break; } }
+        }
+      } else { const d = !o.stored && end.date < b ? pDate(s, end.k, { ...o, today: b, loose: true }) : null; sp.until = d && d.date >= b ? d.date : end.date; }
     }
     // The wording is kept with the task and read again on every later day. An end typed in words that depend on the day
     // ("until friday", "for 3 days", "until nov 10" without a year) would move along with the days and never come: in
@@ -285,7 +299,7 @@ const DateNL = (() => {
     return r;
   }
 
-  const opts = o => ({ today: (o && o.today) || fmt(new Date()), dmy: !!(o && o.dmy), loose: !!(o && o.loose) });
+  const opts = o => ({ today: (o && o.today) || fmt(new Date()), dmy: !!(o && o.dmy), loose: !!(o && o.loose), stored: !!(o && o.stored) });
   const startOK = (s, i) => i === 0 || !isAN(s[i]) || !/[a-z0-9@#/.\-_]/i.test(s[i - 1]);
   const endOK = (s, e) => e >= s.length || !isAN(s[e - 1]) || !isAN(s[e]);
   const clean = r => ({ date: r.date, time: r.time || null, recur: r.recur || null, string: r.recur ? r.string : '', duration: r.duration || null });
@@ -312,8 +326,8 @@ const DateNL = (() => {
     }
     return out;
   }
-  /** Recurrence spec for a stored due string such as "every day" or "毎年4月10日". */
-  function spec(str, o) { const v = parse(str, o); return v && v.recur ? v.recur : null; }
+  /** Recurrence spec for a stored due string such as "every day" or "毎年4月10日". The wording is read as it stands: nothing in it is moved (see pRecur). */
+  function spec(str, o) { const v = parse(str, { ...o, stored: true }); return v && v.recur ? v.recur : null; }
 
   return { parse, scan, spec, first, next, add, fmt, un, addMonths };
 })();

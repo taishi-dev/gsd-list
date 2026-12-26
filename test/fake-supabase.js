@@ -147,13 +147,21 @@ async function start({ apiPort = 54330, sitePort = 54331, expiresIn = 3600 } = {
   // ---- the built site, pointed at this stand-in
   const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
   const apiOrigin = 'http://localhost:' + apiPort;
-  const site = http.createServer((req, res) => {
+  const site = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x'); let p = decodeURIComponent(u.pathname);
     if (!p.startsWith('/gsd/')) { res.writeHead(p === '/gsd' ? 302 : 404, p === '/gsd' ? { Location: '/gsd/' } : {}); res.end(); return; }
     p = p.slice(5) || 'index.html';
     const file = path.join(ROOT, 'site', p);
     if (!file.startsWith(path.join(ROOT, 'site')) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
     let buf = fs.readFileSync(file);
+    if (p === 'sw.js' && state.swDown) { res.writeHead(503); res.end('down'); return; }                      // a test can take the version file away
+    const own = p === 'sw.js' && req.headers['service-worker'] === 'script';                                  // the browser's own look at the version file (not the page's)
+    for (let i = 0; own && state.swHoldOwn && i < 1200; i++) await new Promise(r => setTimeout(r, 50));       // a test can leave it without an answer for a while,
+    if (p === 'sw.js' && !own && state.swPark) { const how = await new Promise(r => state.swPark.push(r)); if (how === 503) { res.writeHead(503); res.end('down'); return; } }   // park each of the page's requests until the test answers it (503 or 200),
+    if (p === 'sw.js' && state.swVersion && !(own && state.swOldOwn)) buf = Buffer.from(buf.toString().replace(/VERSION = '[0-9a-f]+'/, "VERSION = '" + state.swVersion + "'"));   // or publish a newer version (swOldOwn: the browser's own look still gets the older one),
+    if (p === 'index.html' && state.swVersion) buf = Buffer.from(buf.toString().replace(/(name="gsd-version" content=")[0-9a-f]+"/, '$1' + state.swVersion + '"'));   // whose page says which one it is,
+    if (state.siteFail === p) { res.writeHead(503); res.end('down'); return; }                                 // make one of its files fail,
+    for (let i = 0; state.siteHold === p && i < 1200; i++) await new Promise(r => setTimeout(r, 50));          // or hold one back for a while
     if (p === 'config.js') buf = Buffer.from('window.GSD_CONFIG = ' + JSON.stringify({ url: apiOrigin, key: ANON }) + ';\n');
     if (p === 'index.html') buf = Buffer.from(buf.toString().replace(/connect-src 'self'[^;]*;/, "connect-src 'self' " + apiOrigin + ' ws://localhost:' + apiPort + ';'));
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(p)] || 'application/octet-stream', 'Cache-Control': 'no-cache' }); res.end(buf);
